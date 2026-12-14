@@ -78,36 +78,98 @@ class Worm {
     }
 
     _buildBody(scene) {
-        const geo = new THREE.SphereGeometry(1, 10, 8);
-        this.segGroups = [];
-        this.segMeshes = [];
-        const matA = new THREE.MeshLambertMaterial({ color: 0xb08c62 });
-        const matB = new THREE.MeshLambertMaterial({ color: 0x9a7a54 });
-        const mawMat = new THREE.MeshBasicMaterial({ color: 0x241410 });
-        const toothMat = new THREE.MeshLambertMaterial({ color: 0xe6dcc0 });
-        for (let k = 0; k < this.segCount; k++) {
-            const g = new THREE.Group();
-            const r = this._segRadius(k);
-            const m = new THREE.Mesh(geo, (k % 2) ? matB : matA);
-            m.scale.setScalar(r);
-            g.add(m);
-            if (k === 0) {
-                // maw: dark disc + ring of teeth at the front (local +Z = forward)
-                const maw = new THREE.Mesh(new THREE.CircleGeometry(r * 0.70, 12), mawMat);
-                maw.position.z = r * 0.74;
-                g.add(maw);
-                for (let i = 0; i < 9; i++) {
-                    const a = i / 9 * Math.PI * 2;
-                    const th = new THREE.Mesh(new THREE.ConeGeometry(r * 0.115, r * 0.5, 5), toothMat);
-                    th.position.set(Math.cos(a) * r * 0.48, Math.sin(a) * r * 0.48, r * 0.80);
-                    th.rotation.x = Math.PI / 2;
-                    g.add(th);
-                }
+        // ONE continuous body: a tube mesh rebuilt from the trail every frame
+        // (rings around the trail spline, shared vertices -> smooth surface,
+        // no separate ball joints). Vertex colours darken alternate rings for
+        // the segmented look.
+        const N = this.segCount, RG = 8;
+        this._RG = RG;
+        this._vCount = N * RG + 1;                // + head cap centre
+        const pos = new Float32Array(this._vCount * 3);
+        const col = new Float32Array(this._vCount * 3);
+        const idx = [];
+        for (let k = 0; k < N - 1; k++) {
+            for (let j = 0; j < RG; j++) {
+                const a = k * RG + j, b = k * RG + ((j + 1) % RG);
+                const c = (k + 1) * RG + j, d = (k + 1) * RG + ((j + 1) % RG);
+                idx.push(a, c, b, b, c, d);
             }
-            g.traverse(o => { o.frustumCulled = false; });
-            scene.add(g);
-            this.segGroups.push(g);
         }
+        const headC = N * RG;
+        for (let j = 0; j < RG; j++) idx.push(headC, (j + 1) % RG, j);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        g.setIndex(idx);
+        const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+        this.bodyMesh = new THREE.Mesh(g, mat);
+        this.bodyMesh.frustumCulled = false;
+        scene.add(this.bodyMesh);
+
+        // ---- maw: circular mouth with concentric rings of crystal teeth and
+        // three petal flaps that open when the worm breaks the surface -------
+        const mawMat = new THREE.MeshBasicMaterial({ color: 0x1a0e0a });
+        const throatMat = new THREE.MeshLambertMaterial({ color: 0x3a2018 });
+        const toothMat = new THREE.MeshLambertMaterial({ color: 0xe8dcc2 });
+        const lipMat = new THREE.MeshLambertMaterial({ color: 0x8a6a48 });
+        const R0 = this.radius;
+        this.mawGroup = new THREE.Group();
+        // throat: a dark funnel going inside the head
+        const throat = new THREE.Mesh(new THREE.CylinderGeometry(R0 * 0.62, R0 * 0.24, R0 * 0.9, 12, 1, true), throatMat);
+        throat.rotation.x = -Math.PI / 2;
+        throat.position.z = R0 * 0.10;
+        this.mawGroup.add(throat);
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(R0 * 0.30, 12), mawMat);
+        disc.position.z = -R0 * 0.30;
+        this.mawGroup.add(disc);
+        // two concentric rings of teeth, pointing inward toward the throat
+        const addTeeth = (count, ringR, len, thick, phase) => {
+            for (let i = 0; i < count; i++) {
+                const a = (i / count) * Math.PI * 2 + phase;
+                const th = new THREE.Mesh(new THREE.ConeGeometry(thick, len, 5), toothMat);
+                th.position.set(Math.cos(a) * ringR, Math.sin(a) * ringR, R0 * 0.20);
+                th.rotation.x = Math.PI / 2;
+                // tilt the tips slightly toward the centre (crystal fangs)
+                th.rotation.z = Math.cos(a) * 0.0;
+                th.rotateOnWorldAxis(new THREE.Vector3(-Math.sin(a), Math.cos(a), 0), 0.35);
+                th.rotateOnWorldAxis(new THREE.Vector3(Math.cos(a), Math.sin(a), 0), -0.35);
+                this.mawGroup.add(th);
+            }
+        };
+        addTeeth(12, R0 * 0.52, R0 * 0.34, R0 * 0.075, 0);
+        addTeeth(8, R0 * 0.32, R0 * 0.26, R0 * 0.060, 0.4);
+        // lips: a raised ring around the maw
+        const lip = new THREE.Mesh(new THREE.TorusGeometry(R0 * 0.62, R0 * 0.12, 6, 14), lipMat);
+        lip.position.z = R0 * 0.16;
+        this.mawGroup.add(lip);
+        // three petal flaps (open while erupting)
+        this._petals = [];
+        for (let i = 0; i < 3; i++) {
+            const a = i / 3 * Math.PI * 2 + Math.PI / 6;
+            const pivot = new THREE.Group();
+            pivot.position.set(Math.cos(a) * R0 * 0.60, Math.sin(a) * R0 * 0.60, R0 * 0.10);
+            const petal = new THREE.Mesh(new THREE.ConeGeometry(R0 * 0.42, R0 * 0.95, 4), lipMat);
+            petal.rotation.x = Math.PI / 2;
+            petal.position.z = R0 * 0.42;
+            petal.scale.set(1, 1, 0.35);
+            pivot.add(petal);
+            // pivot axis: tangent around the mouth
+            pivot.userData.axis = new THREE.Vector3(-Math.sin(a), Math.cos(a), 0);
+            pivot.userData.radial = new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
+            this.mawGroup.add(pivot);
+            this._petals.push(pivot);
+        }
+        this.mawGroup.traverse(o => { o.frustumCulled = false; });
+        scene.add(this.mawGroup);
+        this._mawOpen = 0;
+        // scratch frames
+        this._pts = [];
+        for (let k = 0; k < N; k++) this._pts.push(new THREE.Vector3());
+        this._tan = new THREE.Vector3();
+        this._sideV = new THREE.Vector3();
+        this._upV = new THREE.Vector3();
+        const cA = new THREE.Color(0xb08c62), cB = new THREE.Color(0x8f7150);
+        this._cA = cA; this._cB = cB;
     }
 
     _basis() {
@@ -238,43 +300,92 @@ class Worm {
         this._placeBody();
     }
 
-    // place every segment on its trail point, at the local surface height minus
-    // its burial depth; the terrain itself hides the buried part, so the worm
-    // slides in and out of the sand along its trail at the right angle
+    // rebuild the tube from the trail: ring k sits at trail[k] lifted by its
+    // depth/lift, tangent from its neighbours -> a smooth flexible body that
+    // slides out of the sand along its own path
     _placeBody() {
-        const R = this.R;
+        const N = this.segCount, RG = this._RG;
+        const geo = this.bodyMesh.geometry;
+        const pos = geo.attributes.position.array;
+        const col = geo.attributes.color.array;
+        const pts = this._pts;
         let anyVisible = false;
-        for (let k = 0; k < this.segCount; k++) {
+        const archK = 7;
+        for (let k = 0; k < N; k++) {
             const tr = this.trail[k];
-            if (!tr) { this.segGroups[k].visible = false; continue; }
-            const g = this.segGroups[k];
             const rk = this._segRadius(k);
             const gy = this.terrain.radiusAt(tr.d);
-            // depth > 0 buries it; during an eruption the front of the body is
-            // raised in an ARCH (head highest, decaying over ~7 segments) so the
-            // head stays connected to the body instead of flying off it
-            const archK = 7;
             const lift = this.eruptLift > 0 && k < archK
                 ? this.eruptLift * Math.pow(1 - k / archK, 1.35) : 0;
             const rad = gy + rk * 0.42 - tr.depth + lift;
-            if (tr.depth > rk * 2.6) { g.visible = false; continue; }
-            g.visible = true;
-            anyVisible = true;
-            g.position.copy(tr.d).multiplyScalar(rad);
-            // head faces forward along the trail (maw toward +Z)
-            const fwd = this._v3.copy(this.trail[Math.max(0, k - 1)].d)
-                .sub(tr.d);   // from this point toward the one ahead of it
-            if (fwd.lengthSq() < 1e-10) fwd.copy(this.heading);
-            fwd.normalize();
-            const right = this._v.copy(tr.d).cross(fwd).normalize();
-            const up2 = this._v2.crossVectors(fwd, right).normalize();
-            this._m.makeBasis(right, up2, fwd);
-            g.quaternion.setFromRotationMatrix(this._m);
-            // gentle breathing/undulation along the body
-            const w = Math.sin(performance.now() * 0.0016 - k * 0.55) * 0.28;
-            g.position.addScaledVector(up2, w * (rk * 0.25));
+            // far below the sand and nothing of the front is near the surface
+            if (tr.depth < rk * 2.6 || k < 8) anyVisible = true;
+            pts[k].copy(tr.d).multiplyScalar(rad);
         }
-        this._anyVisible = anyVisible;
+        this.bodyMesh.visible = anyVisible;
+        this.mawGroup.visible = anyVisible;
+        for (let k = 0; k < N; k++) {
+            const rk = this._segRadius(k);
+            const p = pts[k];
+            // tangent from its neighbours along the trail
+            const prev = pts[Math.max(0, k - 1)];
+            const next = pts[Math.min(N - 1, k + 1)];
+            const tan = this._tan.copy(k === 0 ? p : prev).sub(k === 0 ? next : next);
+            if (k === 0) tan.copy(p).sub(next); else if (k === N - 1) tan.copy(prev).sub(p);
+            if (tan.lengthSq() < 1e-10) tan.set(0, 0, 1);
+            tan.normalize();
+            // frame around the tangent (up = local radial)
+            const upv = this._upV.copy(p).normalize();
+            upv.addScaledVector(tan, -upv.dot(tan));
+            if (upv.lengthSq() < 1e-6) upv.set(1, 0, 0).addScaledVector(tan, -tan.x);
+            upv.normalize();
+            const sidev = this._sideV.crossVectors(tan, upv).normalize();
+            // breathing undulation along the body
+            const w = Math.sin(performance.now() * 0.0016 - k * 0.55) * 0.16;
+            const cc = (k % 2) ? this._cB : this._cA;
+            // ring wrinkles (fat ring, pinched groove) along the whole body
+            const wrinkle = 1 + 0.055 * Math.sin(k * 2.35);
+            for (let j = 0; j < RG; j++) {
+                const a = (j / RG) * Math.PI * 2;
+                const ca = Math.cos(a), sa = Math.sin(a);
+                const o = (k * RG + j) * 3;
+                const speck = 0.88 + 0.24 * Math.abs(Math.sin(k * 12.9898 + j * 78.233));
+                const rr = rk * wrinkle * speck * (1 + w * Math.sin(a * 2 + k * 0.4));
+                pos[o] = p.x + (sidev.x * ca + upv.x * sa) * rr;
+                pos[o + 1] = p.y + (sidev.y * ca + upv.y * sa) * rr;
+                pos[o + 2] = p.z + (sidev.z * ca + upv.z * sa) * rr;
+                col[o] = cc.r; col[o + 1] = cc.g; col[o + 2] = cc.b;
+            }
+        }
+        // head cap vertex (slightly in front of the first ring)
+        const hc = N * RG * 3;
+        const t0 = this._tan.copy(pts[0]).sub(pts[1]);
+        if (t0.lengthSq() < 1e-10) t0.set(0, 0, 1);
+        t0.normalize();
+        const hcap = this._v3.copy(pts[0]).addScaledVector(t0, this._segRadius(0) * 0.55);
+        pos[hc] = hcap.x; pos[hc + 1] = hcap.y; pos[hc + 2] = hcap.z;
+        col[hc] = 0.16; col[hc + 1] = 0.09; col[hc + 2] = 0.07;
+        geo.attributes.position.needsUpdate = true;
+        geo.attributes.color.needsUpdate = true;
+        geo.computeVertexNormals();
+        // maw: petals open as the worm rises out of the sand
+        const openT = this.eruptLift > 0 ? Math.min(1, this.eruptLift / (this.radius * 1.2)) : 0.15;
+        this._mawOpen += (openT - this._mawOpen) * 0.15;
+        if (this._petals) {
+            for (let i = 0; i < this._petals.length; i++) {
+                const pv = this._petals[i];
+                const radA = pv.userData.radial;
+                const ang = this._mawOpen * 0.95;
+                // rotate the petal outward around the tangent axis
+                pv.quaternion.setFromAxisAngle(pv.userData.axis, -ang);
+            }
+        }
+        // maw sits on the head, facing the direction of travel
+        this.mawGroup.position.copy(hcap);
+        const m = this._m.makeBasis(
+            this._sideV.crossVectors(t0, this._upV.copy(pts[0]).normalize()).normalize(),
+            this._upV, t0);
+        this.mawGroup.quaternion.setFromRotationMatrix(m);
     }
 
     // head (mouth) world position for FX
