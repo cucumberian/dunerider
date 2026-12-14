@@ -223,10 +223,10 @@ class Sky {
                     float hor = (1.0 - smoothstep(0.0, 0.05, abs(vDir.y))) * 0.7;
                     vec3 sh = normalize(vec3(uSunDir.x, 0.0, uSunDir.z));
                     float az = pow(max(dot(normalize(vec3(vDir.x, 0.0, vDir.z)), sh), 0.0), 6.0);
-                    vec3 warm = mix(vec3(0.22, 0.1, 0.07), vec3(1.0, 0.5, 0.22), uDayF);
-                    vec3 pale = mix(vec3(0.08, 0.08, 0.14), vec3(0.85, 0.8, 0.7), uDayF);
+                    vec3 warm = mix(vec3(0.25, 0.12, 0.08), vec3(1.0, 0.62, 0.3), uDayF);
+                    vec3 pale = mix(vec3(0.07, 0.07, 0.12), vec3(0.93, 0.7, 0.42), uDayF);
                     vec3 haze = mix(pale, warm, az);
-                    c = mix(c, haze, hor * 0.85);
+                    c = mix(c, haze, hor * 0.75);
                     gl_FragColor = vec4(c, 1.0);
                 }
             `,
@@ -343,12 +343,31 @@ class Sky {
             }
             const ag = new THREE.BufferGeometry();
             ag.setAttribute('position', new THREE.BufferAttribute(ap, 3));
-            const pts = new THREE.Points(ag, new THREE.PointsMaterial({
-                color: 0xb8a888, size: 60, sizeAttenuation: true, fog: false,
+            const pts = new THREE.Points(ag, new THREE.ShaderMaterial({
+                transparent: true, depthWrite: false, fog: false,
+                uniforms: { uPx: { value: 900 } },
+                vertexShader: `
+                    uniform float uPx;
+                    void main() {
+                        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+                        float dist = max(1.0, -mv.z);
+                        gl_PointSize = clamp(uPx * 55.0 / dist, 2.0, 11.0);
+                        gl_Position = projectionMatrix * mv;
+                    }
+                `,
+                fragmentShader: `
+                    void main() {
+                        vec2 c = gl_PointCoord - vec2(0.5);
+                        float d = length(c) * 2.0;
+                        float a = smoothstep(1.0, 0.55, d) * 0.9;
+                        if (a < 0.05) discard;
+                        gl_FragColor = vec4(0.72, 0.66, 0.53, a);
+                    }
+                `,
             }));
             pts.frustumCulled = false;
             this.moonPlane.add(pts);
-            this.beltRings.push({ pts, sp });
+            this.beltRings.push({ pts, sp: rd.sp });
         }
 
         // giantshine: the gas giant lights the player planet at night

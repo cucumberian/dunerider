@@ -16,7 +16,7 @@
     #topright { top: 12px; right: 16px; text-align: right; font-size: 20px; }
     #topright small { font-size: 12px; opacity: 0.8; }
     #odo { font-size: 13px; opacity: 0.85; }
-    #bottomleft { bottom: 12px; left: 16px; font-size: 14px; line-height: 1.5; }
+    #bottomleft { bottom: 12px; left: 170px; font-size: 14px; line-height: 1.5; }
     #bottomright { bottom: 12px; right: 16px; font-size: 12px; opacity: 0.75; text-align: right; }
     #arrowbox { display: inline-block; }
     #arrow { display: inline-block; transition: transform 0.2s; }
@@ -57,6 +57,8 @@
     <div>⏱ <span id="clock">09:30</span> &nbsp; 🌵 <span id="wname">ЯСНО</span></div>
     <div>🌬 <span id="arrowbox"><span id="arrow">⬆</span></span> <span id="windv">0 км/ч</span></div>
 </div>
+<canvas id="mini" width="140" height="140" style="position: fixed; left: 14px; bottom: 64px;
+    border-radius: 50%; border: 2px solid #402a10; box-shadow: 0 0 0 2px #000; z-index: 5;"></canvas>
 <div class="hud" id="bottomright">
     WASD / стрелки — газ и руль · SHIFT/F — флипы<br>
     ПРОБЕЛ — прыжок · R — старт · C — камеры (обзор/далеко/кино/за спицу/СВОБОДНАЯ: мышь+WASD, I/U — вверх/вниз)

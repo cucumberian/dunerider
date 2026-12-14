@@ -11,6 +11,9 @@ class Game {
         this.camDist = 5.6;
         this.camHeight = 2.6;
         this.freeCam = { pos: new THREE.Vector3(), yaw: 0, pitch: -0.2 };
+        this._mp = new THREE.Vector3(); this._mh = new THREE.Vector3(); this._mr = new THREE.Vector3();
+        this._mu = new THREE.Vector3(); this._md = new THREE.Vector3();
+        this._mc = new THREE.Vector3(); this._m1 = new THREE.Vector3(); this._m2 = new THREE.Vector3();
         this._bindMouse();
     }
 
@@ -227,6 +230,119 @@ class Game {
         this.camera.up.copy(up);
     }
 
+    _landmarks() {
+        const t = this.terrain;
+        const p = this.bike.pos.clone().normalize();
+        const up = this.bike.up;
+        const hd = this.bike.fwdFlat(new THREE.Vector3());
+        const items = [
+            { n: 'Кратер', d: t.dirBowl },
+            { n: 'Солончаки', d: t.dirSalt },
+            { n: 'Бадленды', d: t.dirBadland },
+            { n: 'Горы', d: t.axisMount },
+        ];
+        // canyon: nearest point of its great circle
+        {
+            const n = t.axisCanyon;
+            const dp = p.dot(n);
+            const target = Math.cos(t.canyonTheta);
+            const dir = n.clone().multiplyScalar(Math.sign(dp - target) || 1);
+            dir.addScaledVector(p, -dir.dot(p)).normalize();
+            items.push({ n: 'Каньон', d: dir });
+        }
+        const R = t.R;
+        for (const it of items) {
+            const tan = it.d.clone().addScaledVector(up, -it.d.dot(up));
+            const dist = Math.acos(THREE.MathUtils.clamp(p.dot(it.d), -1, 1)) * R;
+            const ang = Math.atan2(
+                new THREE.Vector3().crossVectors(hd, tan).dot(up),
+                hd.dot(tan));
+            it.ang = ang * 180 / Math.PI;
+            it.dist = dist;
+        }
+        return items;
+    }
+
+    _updateMinimap() {
+        const cv = document.getElementById('mini');
+        if (!cv) return;
+        const ctx2 = cv.getContext('2d');
+        const S = 140, HS = 70;
+        if (!this._miniImg) this._miniImg = ctx2.createImageData(S, S);
+        const img = this._miniImg;
+        const t = this.terrain, b = this.bike;
+        const p = this._mp.copy(b.pos).normalize();
+        const hd = b.fwdFlat(this._mh);
+        const right = this._mr.crossVectors(p, hd).normalize();
+        const upm = this._mu.crossVectors(right, p).normalize();   // map up on the sphere
+        const span = 0.85;   // radians half-span shown
+        const d = this._md;
+        const data = img.data;
+        for (let py = 0; py < S; py++) {
+            const bb = (py / S * 2 - 1);
+            for (let px = 0; px < S; px++) {
+                const aa = (px / S * 2 - 1);
+                d.copy(p).addScaledVector(right, aa * span).addScaledVector(upm, -bb * span).normalize();
+                const h = t.radiusAtXYZ(d.x, d.y, d.z) - t.R;
+                const o = (py * S + px) * 4;
+                let r = 214, gg = 164, bb2 = 96;
+                const salt = d.dot(t.dirSalt);
+                const bd = d.dot(t.dirBadland);
+                const mtn = d.dot(t.axisMount);
+                if (salt > 0.965) { r = 235; gg = 226; bb2 = 205; }
+                else if (bd > 0.95) { const band = Math.floor(h / 16) % 2; r = band ? 158 : 199; gg = band ? 102 : 133; bb2 = band ? 77 : 97; }
+                else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
+                else if (h < 0) { r = 178; gg = 130; bb2 = 74; }
+                const shade = 0.75 + Math.min(0.5, h / 260);
+                data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade; data[o + 3] = 235;
+            }
+        }
+        ctx2.putImageData(img, 0, 0);
+        // landmark markers (gnomonic-ish projection)
+        const marks = [
+            [t.dirBowl, '#e8d090', 'К'],
+            [t.dirSalt, '#f0ece0', 'С'],
+            [t.dirBadland, '#c05830', 'Б'],
+            [t.axisMount, '#9a8a78', 'Г'],
+        ];
+        ctx2.font = 'bold 11px monospace';
+        for (const [lm, colr, ch] of marks) {
+            const dp = lm.dot(p);
+            if (dp < 0.12) continue;
+            const ax = lm.dot(right) / dp * (S / 2) / span;
+            const ay = -lm.dot(upm) / dp * (S / 2) / span;
+            if (Math.abs(ax) > S / 2 - 6 || Math.abs(ay) > S / 2 - 6) continue;
+            ctx2.fillStyle = colr;
+            ctx2.fillRect(S / 2 + ax - 3, S / 2 + ay - 3, 6, 6);
+            ctx2.fillStyle = '#000';
+            ctx2.fillText(ch, S / 2 + ax + 4, S / 2 + ay + 5);
+        }
+        // canyon ring (dashes where visible)
+        ctx2.fillStyle = '#7a4a30';
+        const n = t.axisCanyon, th = Math.cos(t.canyonTheta);
+        for (let k = 0; k < 48; k++) {
+            const a = k / 48 * Math.PI * 2;
+            const cd = this._mc.copy(n).multiplyScalar(th)
+                .addScaledVector(this._m1.crossVectors(n, p).normalize(), Math.sin(th) * Math.cos(a))
+                .addScaledVector(this._m2.crossVectors(n, this._m1).normalize(), Math.sin(th) * Math.sin(a))
+                .normalize();
+            const dp = cd.dot(p);
+            if (dp < 0.2) continue;
+            const ax = cd.dot(right) / dp * (S / 2) / span;
+            const ay = -cd.dot(upm) / dp * (S / 2) / span;
+            if (Math.abs(ax) > S / 2 || Math.abs(ay) > S / 2) continue;
+            ctx2.fillRect(S / 2 + ax - 1, S / 2 + ay - 1, 3, 3);
+        }
+        // bike arrow at center (map is heading-up, so it always points up)
+        ctx2.fillStyle = '#ff8030';
+        ctx2.beginPath();
+        ctx2.moveTo(S / 2, S / 2 - 6);
+        ctx2.lineTo(S / 2 - 4, S / 2 + 4);
+        ctx2.lineTo(S / 2 + 4, S / 2 + 4);
+        ctx2.closePath();
+        ctx2.fill();
+    }
+
     _updateHud() {
         const b = this.bike, s = this.sky, w = this.weather;
         document.getElementById('speed').textContent = Math.round(b.speedKmh);
@@ -268,6 +384,8 @@ class Game {
             if (this.input.hop) this.input.hop = false;
             this.lastHud += dt;
             if (this.lastHud > 0.12) { this.lastHud = 0; this._updateHud(); }
+        this.miniTimer = (this.miniTimer || 0) + dt;
+        if (this.miniTimer > 0.5) { this.miniTimer = 0; this._updateMinimap(); }
             if (this.trickTimer > 0) {
                 this.trickTimer -= dt;
                 if (this.trickTimer <= 0) document.getElementById('popup').className = '';

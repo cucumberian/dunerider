@@ -141,14 +141,14 @@ class Bike {
         this.vel.addScaledVector(this.up, -CFG.G * h);   // gravity to the planet center
 
         const fwdFlat = this.fwdFlat(T.fwd);
-        const right = T.right.copy(fwdFlat).cross(this.up);
+        const right = T.right.copy(this.up).cross(fwdFlat);
         if (right.lengthSq() < 0.09) {
             right.copy(this._lastRight.lengthSq() > 0.5 ? this._lastRight
-                       : T.n0.set(0, 0, 1).cross(this.up));
+                       : T.n0.set(1, 0, 0).cross(this.up));
         }
         right.normalize();
         this._lastRight.copy(right);
-        const fwd = T.fwd.copy(this.up).cross(right).normalize();
+        const fwd = T.fwd.copy(right).cross(this.up).normalize();
         this._lastFwd.copy(fwd);
         const fwdP = T.fwdP.copy(fwd).multiplyScalar(Math.cos(this.pitch))
             .addScaledVector(this.up, Math.sin(this.pitch));
@@ -289,7 +289,7 @@ class Bike {
                 if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
                 this.vel.addScaledVector(fwdP, drive * h);
             }
-            const velH = T.velH.copy(this.vel); velH.y = 0;
+            const velH = T.velH.copy(this.vel).addScaledVector(this.up, -this.vel.dot(this.up));
             const vLen = velH.length();
             if (input.brake > 0 && anyContact) {
                 const dec = Math.min(CFG.BRAKE_ACC * input.brake * h, vLen);
@@ -436,11 +436,11 @@ class Bike {
     _updateMesh(dt) {
         const T = this._tmp;
         const fwdFlat = this.fwdFlat(T.fwd);
-        const right = T.right.copy(fwdFlat).cross(this.up);
+        const right = T.right.copy(this.up).cross(fwdFlat);
         if (right.lengthSq() < 0.09) right.copy(this._lastRight);
         right.normalize();
         this._lastRight.copy(right);
-        const fwdP = T.fwd.copy(this.up).cross(right).normalize()
+        const fwdP = T.fwd.copy(right).cross(this.up).normalize()
             .multiplyScalar(Math.cos(this.pitch)).addScaledVector(this.up, Math.sin(this.pitch));
         const m = new THREE.Matrix4().makeBasis(right, this.up, fwdP);
         this.group.quaternion.setFromRotationMatrix(m);
@@ -454,9 +454,9 @@ class Bike {
         this.wheelF.rotation.x = this.wheelRot;
         this.wheelR.rotation.x = this.wheelRot;
         const st = this._steerVis || 0;
-        this.bar.rotation.y = st * 0.4;
+        this.bar.rotation.y = -st * 0.4;
         // rider actively balances: leans into the turn smoothly
-        const leanTarget = -st * Math.min(0.5, 0.2 + this.vel.length() * 0.002);
+        const leanTarget = st * Math.min(0.5, 0.2 + this.vel.length() * 0.002);
         this._riderLean = (this._riderLean || 0) + (leanTarget - (this._riderLean || 0)) * Math.min(1, 4 * dt);
         this.rider.rotation.z = this._riderLean - this.roll * 0.1;
         this.riderTorso.rotation.x = 0.35 - (this.air ? 0.5 : 0) + this.pitch * 0.2;
