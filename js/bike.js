@@ -186,18 +186,29 @@ class Bike {
         tube(c, [0.20, 0.32, 0.10], [0.20, 0.36, -0.50], 0.04, M.chrome, 6);
         cyl(c, 0.075, 0.065, 0.56, M.chrome, 0.20, 0.38, -0.78, Math.PI / 2, 0, 0, 8);
         cyl(c, 0.045, 0.07, 0.10, M.dark, 0.20, 0.38, -1.07, Math.PI / 2, 0, 0, 8);
-        // swingarm + chain + shock
-        tube(c, [-0.14, 0.02, -0.28], [-0.14, -0.46, -WB / 2 - 0.02], 0.032, M.metal, 6);
-        tube(c, [0.14, 0.02, -0.28], [0.14, -0.46, -WB / 2 - 0.02], 0.032, M.metal, 6);
-        box(c, 0.03, 0.05, 0.86, M.dark, 0.15, -0.20, -0.66, 0.22);    // chain run
-        tube(c, [0, 0.66, -0.30], [0, 0.10, -0.36], 0.05, M.chrome, 8); // shock body
+        // Rear suspension: the swingarm and the chain are AIMED every frame from
+        // their pivot to the real rear axle (which moves with the suspension),
+        // otherwise they hang in the air while the wheel travels.
+        const unitCyl = (r, mat, seg = 6) => {
+            const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, seg), mat);
+            c.add(m); return m;
+        };
+        this._swingArms = [unitCyl(0.032, M.metal), unitCyl(0.032, M.metal)];
+        this._chain = new THREE.Mesh(new THREE.BoxGeometry(0.035, 1, 0.05), M.dark);
+        c.add(this._chain);
+        tube(c, [0, 0.66, -0.30], [0, 0.03, -0.30], 0.05, M.chrome, 8); // shock body
         cyl(c, 0.065, 0.065, 0.18, M.body, 0, 0.58, -0.31, 0.12, 0, 0, 8);
         // footpegs
         box(c, 0.46, 0.04, 0.06, M.metal, 0, 0.10, -0.10);
-        // twin forks (upper tubes + chrome sliders down to the front axle)
+        // twin forks: fixed upper tubes + chrome sliders that follow the front
+        // wheel down/up with the suspension travel
+        this._forkTops = [-0.12, 0.12];
+        this._forkSliders = [];
         for (const sx of [-0.12, 0.12]) {
             tube(c, [sx, 0.84, 0.40], [sx, 0.06, 0.86], 0.032, M.dark, 6);
-            tube(c, [sx, 0.06, 0.86], [sx, -0.56, WB / 2 - 0.02], 0.042, M.chrome, 6);
+            const sl = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 1, 6), M.chrome);
+            c.add(sl);
+            this._forkSliders.push(sl);
         }
         box(c, 0.28, 0.05, 0.10, M.metal, 0, 0.06, 0.86);              // fork brace
         // front fender
@@ -270,6 +281,18 @@ class Bike {
         this.wheelRot = 0;
         const hd = new THREE.Vector3(1, 0, 0).cross(this.terrain.spawnDir).normalize();
         this.place(this.terrain.spawnDir, hd);
+    }
+
+    // point a unit-length (+Y) segment mesh from a to b
+    _aim(mesh, ax, ay, az, bx, by, bz) {
+        const dx = bx - ax, dy = by - ay, dz = bz - az;
+        const len = Math.hypot(dx, dy, dz) || 1e-4;
+        mesh.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+        if (!this._aimA) { this._aimA = new THREE.Vector3(); this._aimB = new THREE.Vector3(); }
+        this._aimA.set(0, 1, 0);
+        this._aimB.set(dx / len, dy / len, dz / len);
+        mesh.quaternion.setFromUnitVectors(this._aimA, this._aimB);
+        mesh.scale.set(1, len, 1);
     }
 
     // put the bike on the ground at a spot (spawn / respawn)
@@ -889,9 +912,24 @@ class Bike {
         this.group.rotateX(-this.pitch);
         this.group.position.copy(this.pos);
         this.group.rotateZ(this.roll * 0.6);
-        // suspension visuals
-        this.wheelF.position.y = -this.lens[0];
-        this.wheelR.position.y = -this.lens[1];
+        // suspension visuals: wheels travel, and the swingarm / chain / fork
+        // sliders follow them instead of staying where they were modelled
+        const fy = -this.lens[0], ry = -this.lens[1];
+        this.wheelF.position.y = fy;
+        this.wheelR.position.y = ry;
+        const halfWB = CFG.WHEELBASE / 2;
+        if (this._swingArms) {
+            this._aim(this._swingArms[0], -0.14, 0.02, -0.28, -0.14, ry, -halfWB);
+            this._aim(this._swingArms[1], 0.14, 0.02, -0.28, 0.14, ry, -halfWB);
+            // chain run: countershaft -> rear sprocket
+            this._aim(this._chain, 0.15, 0.10, -0.10, 0.15, ry, -halfWB);
+        }
+        if (this._forkSliders) {
+            for (let k = 0; k < 2; k++) {
+                const sx = this._forkTops[k];
+                this._aim(this._forkSliders[k], sx, 0.10, 0.84, sx, fy, halfWB);
+            }
+        }
         const spd = this.vel.length();
         this.wheelRot += spd / CFG.WHEEL_R * dt * (this.contacts[1] ? 1 : 0.6);
         this.wheelF.rotation.x = this.wheelRot;
