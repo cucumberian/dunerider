@@ -3,8 +3,10 @@
 // WORLD SIZE, so dust 300 m away is still a couple of pixels instead of a
 // sub-pixel dot: the wind is visible everywhere, not just around the bike.
 class SandFX {
-    constructor(scene, terrain) {
+    constructor(scene, terrain, opts) {
+        opts = opts || {};
         this.terrain = terrain;
+        this.ambient = opts.ambient !== false;   // spawn wind-blown dust
         this.MAX = 4200;
         this.pos = new Float32Array(this.MAX * 3);
         this.vel = new Float32Array(this.MAX * 3);
@@ -16,7 +18,7 @@ class SandFX {
         g.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
         this.material = new THREE.ShaderMaterial({
             uniforms: {
-                uColor: { value: new THREE.Color(0xf6e3b8) },
+                uColor: { value: new THREE.Color(opts.color !== undefined ? opts.color : 0xf6e3b8) },
                 uScale: { value: 320 },
                 uOpacity: { value: 0.55 },
             },
@@ -98,7 +100,34 @@ class SandFX {
         }
     }
 
+    // radial burst (spice blow, worm eruption): n particles thrown along the
+    // surface normal `n` with a spread, sized in metres
+    burst(x, y, z, nx, ny, nz, n, speed, life, size) {
+        for (let k = 0; k < n; k++) {
+            const a = Math.random() * Math.PI * 2, sp = Math.random() * speed;
+            // tangent basis around n
+            let tx = -nz, ty = 0, tz = nx;
+            if (Math.abs(nx) + Math.abs(nz) < 0.2) { tx = 0; ty = nz; tz = -ny; }
+            const tl = Math.hypot(tx, ty, tz) || 1;
+            tx /= tl; ty /= tl; tz /= tl;
+            const bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx;
+            const ca = Math.cos(a) * sp, sa = Math.sin(a) * sp;
+            const up = speed * (0.35 + Math.random() * 0.9);
+            this.spawn(
+                x + tx * ca * 0.08 + bx * sa * 0.08,
+                y + ty * ca * 0.08 + by * sa * 0.08,
+                z + tz * ca * 0.08 + bz * sa * 0.08,
+                tx * ca * 0.5 + bx * sa * 0.5 + nx * up,
+                ty * ca * 0.5 + by * sa * 0.5 + ny * up,
+                tz * ca * 0.5 + bz * sa * 0.5 + nz * up,
+                life * (0.6 + Math.random() * 0.8),
+                size * (0.6 + Math.random() * 0.9)
+            );
+        }
+    }
+
     update(dt, wind, camera, storm) {
+        if (!this.ambient) return this._integrate(dt, wind, storm);
         // ---- ambient dust, all over the visible area ----------------------
         // Spawned in a wide shell around the camera (out to the fog distance),
         // hugging the ground, with a size that makes it readable far away.
@@ -129,7 +158,10 @@ class SandFX {
                     2.0 + Math.random() * 2.6, sz);
             }
         }
-        // ---- integrate ----------------------------------------------------
+        this._integrate(dt, wind, storm);
+    }
+
+    _integrate(dt, wind, storm) {
         const p = this.pos, v = this.vel, L = this.life, S = this.size;
         for (let i = 0; i < this.MAX; i++) {
             if (L[i] <= 0) continue;

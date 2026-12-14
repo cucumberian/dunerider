@@ -962,6 +962,51 @@ class Planet {
         if (ch) ch.dirty = true;
     }
 
+    // Deform the sand height field around a direction.
+    //   fn(ox, oy, oz, ang) -> dh (metres)      (ox..oz = tangent offset, metres)
+    // Returns the number of cells changed. Marks the touched chunks dirty so
+    // the meshes rebuild (the worm terraforms the planet live this way).
+    deformSand(centerDir, radiusM, fn) {
+        const f = this._faceOf(centerDir);
+        const [fu, fv] = this._faceUV(centerDir, f);
+        const H = this.heights[f];
+        const cellArc = (this.R * Math.PI / 2) / (this.N - 1);
+        const cx = (fu * 0.5 + 0.5) * (this.N - 1), cy = (fv * 0.5 + 0.5) * (this.N - 1);
+        const cells = Math.ceil(radiusM / cellArc) + 1;
+        const i0 = Math.max(0, Math.floor(cx - cells)), i1 = Math.min(this.N - 1, Math.ceil(cx + cells));
+        const j0 = Math.max(0, Math.floor(cy - cells)), j1 = Math.min(this.N - 1, Math.ceil(cy + cells));
+        const R = this.R;
+        let changed = 0;
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++) {
+                const dcell = this._cellDir(f, i, j, this._tc);
+                const dot = THREE.MathUtils.clamp(dcell.dot(centerDir), -1, 1);
+                const ang = Math.acos(dot) * R;
+                if (ang > radiusM) continue;
+                const ox = (dcell.x - centerDir.x) * R;
+                const oy = (dcell.y - centerDir.y) * R;
+                const oz = (dcell.z - centerDir.z) * R;
+                const dh = fn(ox, oy, oz, ang);
+                if (dh === 0) continue;
+                const k = j * this.N + i;
+                H[k] = Math.min(420, Math.max(-90, H[k] + dh));
+                changed++;
+            }
+        }
+        if (changed) {
+            const NC = this.N / this.CCELLS;
+            const ca = Math.max(0, Math.floor(i0 / this.CCELLS)), cb = Math.min(NC - 1, Math.floor(i1 / this.CCELLS));
+            const da = Math.max(0, Math.floor(j0 / this.CCELLS)), db = Math.min(NC - 1, Math.floor(j1 / this.CCELLS));
+            for (let cj = da; cj <= db; cj++) {
+                for (let ci = ca; ci <= cb; ci++) {
+                    const ch = this.chunks.get(this._chunkKey(f, ci, cj));
+                    if (ch) ch.dirty = true;
+                }
+            }
+        }
+        return changed;
+    }
+
     spawnPoint(out) {
         const r = this._rawRadius(this.spawnDir) + CFG.WHEEL_R + CFG.SUS_REST + 0.4;
         return out.copy(this.spawnDir).multiplyScalar(r);

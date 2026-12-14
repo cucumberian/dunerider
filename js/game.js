@@ -47,6 +47,9 @@ class Game {
         this.terrain.generate(() => {
             this.sand = new SandFX(this.scene, this.terrain);
             this.bike = new Bike(this.scene, this.terrain);
+            // giant sandworm terraforming the dunes + its spice particles
+            this.worm = new Worm(this.scene, this.terrain, this.bike.pos);
+            this.spice = new SandFX(this.scene, this.terrain, { color: 0xd9a13a, ambient: false });
             this._bindInput();
             this._resize();
             window.addEventListener('resize', () => this._resize());
@@ -69,6 +72,7 @@ class Game {
         this.camera.updateProjectionMatrix();
         this.terrain.setSnapRes(w, h);
         if (this.sand) this.sand.setScale(h, this.camera.fov);
+        if (this.spice) this.spice.setScale(h, this.camera.fov);
     }
 
     _setCamMode(m) {
@@ -556,6 +560,8 @@ class Game {
             this.terrain.update(this.bike.pos, dt,
                 this.weather.windLocal, this.weather.strength());
             this.sand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
+            if (this.worm) this.worm.update(dt, this.bike.pos, this.weather.windLocal, this.spice);
+            if (this.spice) this.spice.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
             this.bike.setHeadlight(this.sky.nightFactor > 0.5);
             this._updateCamera(dt);
