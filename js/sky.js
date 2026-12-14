@@ -326,23 +326,26 @@ class Sky {
             let vo = 0;
             for (let i = 0; i < rd.n; i++) {
                 // shape variety: a few polyhedra, then random per-axis squash
-                const kind = Math.floor(Math.random() * 4);
+                // enough polygons to read as a rock, not a crystal: icosahedron
+                // detail 1 (80 tris) for small ones, detail 2 (320) for the big
+                // ones; the 8/20-face shapes looked like tetrahedra
                 const size = 4 + Math.pow(Math.random(), 1.8) * 42;
-                let g;
-                if (kind === 0) g = new THREE.IcosahedronGeometry(size, 0);
-                else if (kind === 1) g = new THREE.IcosahedronGeometry(size, 1);
-                else if (kind === 2) g = new THREE.OctahedronGeometry(size, 0);
-                else g = new THREE.DodecahedronGeometry(size, 0);
+                const g = new THREE.IcosahedronGeometry(size, size > 16 ? 2 : 1);
                 const p = g.attributes.position;
-                const sx = rnd(0.6, 1.5), sy = rnd(0.45, 1.3), sz = rnd(0.6, 1.5);
+                const sx = rnd(0.72, 1.32), sy = rnd(0.62, 1.2), sz = rnd(0.72, 1.32);
                 const hash3 = (x, y, z) => {
                     const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
                     return v - Math.floor(v);
                 };
                 for (let k = 0; k < p.count; k++) {
                     const px = p.getX(k), py = p.getY(k), pz = p.getZ(k);
-                    // identical displacement for identical corner positions
-                    const f = 0.72 + hash3(Math.round(px * 4), Math.round(py * 4), Math.round(pz * 4)) * 0.55;
+                    // lumpy rock: displace along the radial by a hash of the
+                    // QUANTIZED DIRECTION (all copies of a corner agree — the
+                    // geometry is non-indexed and per-vertex noise tore it apart)
+                    const l = Math.hypot(px, py, pz) || 1;
+                    const dx = px / l, dy = py / l, dz = pz / l;
+                    const qx = Math.round(dx * 16), qy = Math.round(dy * 16), qz = Math.round(dz * 16);
+                    const f = 0.66 + hash3(qx, qy, qz) * 0.72;
                     p.setXYZ(k, px * f * sx, py * f * sy, pz * f * sz);
                 }
                 g.computeVertexNormals();

@@ -36,6 +36,7 @@ class Bike {
         this._slopeF = 0;
         this._slopeR = 0;
         this.weightShift = 0;   // rider C.o.G. offset, +1 back / -1 forward
+        this.boostVis = 0;      // smoothed Shift-boost amount (for the flame FX)
         this.crashDir = 1;      // which way the bike topples when it goes down
         // C.o.G. in the chassis frame: ~0.62 m above the contact patch and a
         // little behind the axle midpoint (rider + engine, a dirt bike is rear
@@ -219,17 +220,30 @@ class Bike {
         c.add(this._spring);
         // footpegs
         box(c, 0.46, 0.04, 0.06, M.metal, 0, 0.10, -0.10);
-        // twin forks: fixed upper tubes + chrome sliders that follow the front
-        // wheel down/up with the suspension travel
+        // ONE fork axis (steering head -> front axle at rest). Both the fixed
+        // upper tubes and the chrome sliders lie exactly on it — with two
+        // separately placed segments the fork had a visible kink at the joint.
+        const FT = { y: 0.88, z: 0.40 };            // top of the fork
+        const FA = { y: -CFG.SUS_REST, z: WB / 2 }; // front axle at rest
+        {
+            const dy = FA.y - FT.y, dz = FA.z - FT.z;
+            const dl = Math.hypot(dy, dz) || 1e-4;
+            this._forkAxis = { y: dy / dl, z: dz / dl, len: dl, top: FT };
+        }
+        const FD = this._forkAxis;
         this._forkTops = [-0.12, 0.12];
         this._forkSliders = [];
         for (const sx of [-0.12, 0.12]) {
-            tube(c, [sx, 0.84, 0.40], [sx, 0.06, 0.86], 0.032, M.dark, 6);
+            // upper tube: top -> 62% down the axis (fixed to the frame)
+            tube(c, [sx, FT.y, FT.z],
+                    [sx, FT.y + FD.y * FD.len * 0.62, FT.z + FD.z * FD.len * 0.62], 0.032, M.dark, 6);
             const sl = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 1, 6), M.chrome);
             c.add(sl);
             this._forkSliders.push(sl);
         }
-        box(c, 0.28, 0.05, 0.10, M.metal, 0, 0.06, 0.86);              // fork brace
+        // fork brace: small block perpendicular to the axis at the slider top
+        const braceY = FT.y + FD.y * FD.len * 0.62, braceZ = FT.z + FD.z * FD.len * 0.62;
+        box(c, 0.28, 0.05, 0.10, M.metal, 0, braceY, braceZ, Math.atan2(FD.z, FD.y));
         // front fender (moves with the lower fork legs)
         this._frontFender = [
             box(c, 0.19, 0.04, 0.46, M.body, 0, 0.05, 1.02, 0.16),
@@ -238,15 +252,14 @@ class Bike {
         for (const f of this._frontFender) {
             f.userData.by = f.position.y; f.userData.bz = f.position.z;
         }
-        // unit vector of the fork axis (steering head -> front axle at rest):
-        // the wheel has to slide along THIS line, not straight up
-        {
-            const ty = 0.86, tz = 0.42;
-            const ay = -CFG.SUS_REST, az = WB / 2;
-            const dy = ay - ty, dz = az - tz;
-            const dl = Math.hypot(dy, dz) || 1;
-            this._forkAxis = { y: dy / dl, z: dz / dl };
-        }
+        // boost flame at the muffler tip (shown while Shift is held)
+        this._boostFlame = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.6, 6),
+            new THREE.MeshBasicMaterial({ color: 0xffb24a, transparent: true, opacity: 0.75 }));
+        this._boostFlame.position.set(0.20, 0.38, -1.40);
+        this._boostFlame.rotation.x = -Math.PI / 2;   // cone points backwards
+        this._boostFlame.visible = false;
+        c.add(this._boostFlame);
+
         // handlebar group (steers with the input)
         this.bar = new THREE.Group();
         this.bar.position.set(0, 1.02, 0.46);
@@ -616,20 +629,13 @@ class Bike {
                 // his weight (Shift = back = nose up / backflip, Space = forward
                 // = nose down / frontflip) and dies out when he comes back to
                 // neutral.
-                // One flip per jump, and it stops by itself: a rider rotates the
-                // bike through ~360 deg and then pulls out. Letting the rotation
-                // free-run (the old behaviour) spun the bike endlessly around
-                // its axis every time Shift stayed down.
-                const turned = Math.abs(this.pitch - (this._flipBase === undefined ? 0 : this._flipBase));
-                const budget = Math.PI * 1.86;      // ~335 deg, leaves room to level out
-                // strong, immediate rotation (a rider throws the bike around in
-                // ~0.8 s) and no damping at all while the input is held — the
-                // old 5.4 rad/s^2 with damping took over a second just to get
-                // up to speed, so flips died in mid-air.
-                if (turned < budget) this.pitchRate += this.weightShift * 15 * h;
-                else this.pitchRate -= this.pitchRate * 9 * h;
-                if (lean === 0) this.pitchRate -= this.pitchRate * 2.6 * h;
-                this.pitchRate = THREE.MathUtils.clamp(this.pitchRate, -7.6, 7.6);
+                // Rotation is driven ONLY by the rider moving his weight: no
+                // angle budget, no artificial "one flip per jump" limit. While
+                // CapsLock/Space is held the CoG offset torque keeps spinning
+                // the bike; release and the mild damping lets it settle.
+                this.pitchRate += this.weightShift * 9.5 * h;
+                this.pitchRate -= this.pitchRate * (lean !== 0 ? 0.5 : 2.4) * h;
+                this.pitchRate = THREE.MathUtils.clamp(this.pitchRate, -8.5, 8.5);
                 this.rotAcc += this.pitchRate * h;
                 // landing assist: level out gently when descending near the ground
                 const alt = this.pos.length()
@@ -680,6 +686,13 @@ class Bike {
                 if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
                 this.vel.addScaledVector(fwdP, drive * h);
             }
+            // Shift = BOOST: extra shove along the surface, its own (higher)
+            // speed cap. Kept inside the gravity well like everything else.
+            if (input.boost && this.contacts[1] && this.vel.dot(fwdFlat) < CFG.BOOST_SPEED) {
+                let bd = CFG.BOOST_ACC * slopeAuth * grip;
+                if (this.pitch > 0.5) bd *= 0.5;
+                this.vel.addScaledVector(fwdP, bd * h);
+            }
             const velH = T.velH.copy(this.vel).addScaledVector(this.up, -this.vel.dot(this.up));
             const vLen = velH.length();
             if (input.brake > 0 && anyContact) {
@@ -724,6 +737,7 @@ class Bike {
         // value also drives the rider animation in _updateMesh.
         const wsTarget = input.lean;
         this.weightShift += (wsTarget - this.weightShift) * Math.min(1, 7 * h);
+        this.boostVis += ((input.boost ? 1 : 0) - this.boostVis) * Math.min(1, 10 * h);
 
         // suspension force, applied along the contact normals: pushing along
         // the chassis up-axis meant that against a steep wall the suspension
@@ -797,7 +811,8 @@ class Bike {
                 const vtx = this.vel.x - nS.x * vN;
                 const vty = this.vel.y - nS.y * vN;
                 const vtz = this.vel.z - nS.z * vN;
-                const intensity = this.sink * spd * (i === 1 ? (0.5 + input.throttle) : 0.4);
+                const intensity = this.sink * spd * (i === 1 ? (0.5 + input.throttle) : 0.4)
+                    * (1 + (this.boostVis || 0) * 1.5);
                 const n = Math.min(22, Math.floor(intensity * 2.2));
                 if (n > 0) {
                     sandFX.wheel(cp.x, cp.y, cp.z, vtx, vty, vtz,
@@ -948,16 +963,19 @@ class Bike {
         // suspension visuals: wheels travel, and the swingarm / chain / fork
         // sliders follow them instead of staying where they were modelled
         const halfWB = CFG.WHEELBASE / 2;
-        // Front wheel travels ALONG THE FORK AXIS: compression pulls it up and
-        // back along the tube, extension pushes it down and forward. Moving it
-        // straight up made the wheel slide sideways out of the sliders.
-        const dlF = this.lens[0] - CFG.SUS_REST;
-        const fy = -CFG.SUS_REST + this._forkAxis.y * dlF;
-        const fz = halfWB + this._forkAxis.z * dlF;
+        // Front wheel travels ALONG THE FORK AXIS, with a VISUAL travel scaled
+        // down (the physics stroke is 0.6 m; showing all of it made the fork
+        // slide out like a telescope). Clamped to a believable 0.4 m range.
+        const FD = this._forkAxis;
+        const dlF = THREE.MathUtils.clamp((this.lens[0] - CFG.SUS_REST) * 0.34, -0.16, 0.24);
+        const fy = -CFG.SUS_REST + FD.y * dlF;
+        const fz = halfWB + FD.z * dlF;
         this.wheelF.position.set(0, fy, fz);
         // rear axle on the swingarm arc (rigid arm, fixed length)
         const P = this._rearPivot, arm = this._rearArm;
-        const comp = CFG.SUS_REST - this.lens[1];
+        // visual compression scaled down and clamped: the raw 0.6 m stroke
+        // swung the swingarm through ~36 deg, which looked broken
+        const comp = THREE.MathUtils.clamp((CFG.SUS_REST - this.lens[1]) * 0.38, -0.10, 0.32);
         const cC = THREE.MathUtils.clamp((arm.dy0 + comp) / arm.L, -1, 1);
         const phi = arm.delta - Math.acos(cC);
         const cph = Math.cos(phi), sph = Math.sin(phi);
@@ -991,9 +1009,13 @@ class Bike {
                                       0, T.y + sy * useL * 0.72, T.z + sz * useL * 0.72);
         }
         if (this._forkSliders) {
+            // sliders start on the axis (under the upper tube) and end on the
+            // axle, which is itself on the axis -> perfectly collinear
+            const sy = FD.top.y + FD.y * FD.len * 0.62;
+            const sz = FD.top.z + FD.z * FD.len * 0.62;
             for (let k = 0; k < 2; k++) {
                 const sx = this._forkTops[k];
-                this._aim(this._forkSliders[k], sx, 0.10, 0.84, sx, fy, fz);
+                this._aim(this._forkSliders[k], sx, sy, sz, sx, fy, fz);
             }
         }
         const spd = this.vel.length();
@@ -1002,6 +1024,14 @@ class Bike {
         this.wheelR.rotation.x = this.wheelRot;
         const st = this._steerVis || 0;
         this.bar.rotation.y = -st * 0.4;
+        if (this._boostFlame) {
+            const bv = this.boostVis || 0;
+            this._boostFlame.visible = bv > 0.06;
+            if (this._boostFlame.visible) {
+                const fl = 0.6 + 0.5 * bv + Math.random() * 0.25 * bv;
+                this._boostFlame.scale.set(0.8 + 0.4 * bv, fl, 0.8 + 0.4 * bv);
+            }
+        }
         // rider actively balances: leans into the turn smoothly
         const leanTarget = st * Math.min(0.5, 0.2 + this.vel.length() * 0.002);
         this._riderLean = (this._riderLean || 0) + (leanTarget - (this._riderLean || 0)) * Math.min(1, 4 * dt);

@@ -19,6 +19,8 @@ const CFG = {
     SUS_K: 7200,         // softer springs (was 12000: the bike pogo-sticked)
     SUS_C: 1250,         // damping ratio ~0.6: absorbs without launching
     ENGINE_ACC: 20.0,
+    BOOST_ACC: 24.0,     // extra acceleration while Shift (boost) is held
+    BOOST_SPEED: 104,    // boost speed cap, m/s (~375 km/h)
     BRAKE_ACC: 18.0,
     TOP_SPEED: 83,       // engine cutoff, m/s (~300 km/h — the bike is meant to be fast)
     SAND_GRIP: 0.62,     // base traction on soft sand

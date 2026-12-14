@@ -1,7 +1,7 @@
 // Game orchestration: renderer, camera, input, tricks/scoring, HUD.
 class Game {
     constructor() {
-        this.input = { throttle: 0, brake: 0, steer: 0, lean: 0, hop: false };
+        this.input = { throttle: 0, brake: 0, steer: 0, lean: 0, hop: false, boost: 0 };
         this.keys = {};
         this.odometer = 0;
         this.lastHud = 0;
@@ -131,11 +131,12 @@ class Game {
             KeyS: 'brake', ArrowDown: 'brake',
             KeyA: 'left', ArrowLeft: 'left',
             KeyD: 'right', ArrowRight: 'right',
-            ShiftLeft: 'leanBack', ShiftRight: 'leanBack', Space: 'leanFwd', KeyF: 'hop', KeyR: 'reset',
+            ShiftLeft: 'boost', ShiftRight: 'boost', CapsLock: 'leanBack', Space: 'leanFwd', KeyF: 'hop', KeyR: 'reset',
             KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
             KeyV: 'look', KeyX: 'lookToggle', KeyG: 'freeCam', KeyZ: 'camLock',
         };
         window.addEventListener('keydown', (e) => {
+            if (e.code === 'CapsLock') { this.keys.leanBack = e.getModifierState('CapsLock'); }
             const k = map[e.code];
             if (k) { e.preventDefault(); this.keys[k] = true; }
             if (e.code === 'KeyR' && this.keys.reset) this._respawn();
@@ -157,6 +158,7 @@ class Game {
             if (e.code === 'KeyI') this.camHeight = Math.min(9, this.camHeight + 0.5);
         });
         window.addEventListener('keyup', (e) => {
+            if (e.code === 'CapsLock') this.keys.leanBack = e.getModifierState('CapsLock');
             const k = map[e.code];
             if (k) this.keys[k] = false;
         });
@@ -167,11 +169,12 @@ class Game {
         const i = this.input, K = this.keys;
         if (this.cameraMode === 3) {
             // free camera: purely observational, does not touch the bike
-            i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false;
+            i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false; i.boost = 0;
             return;
         }
         i.throttle = K.throttle ? 1 : 0;
         i.brake = K.brake ? 1 : 0;
+        i.boost = K.boost ? 1 : 0;
         i.steer = (K.right ? 1 : 0) - (K.left ? 1 : 0);   // +1 = right
         const airborne = !this.bike.contacts[0] && !this.bike.contacts[1];
         // Space: hop on the ground, forward-flip in the air

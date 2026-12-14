@@ -177,7 +177,9 @@ for (let i = 0; i < 60 * 60; i++) {
     w.planet.update(w.bike.pos, 1 / 60, w.weather.wind, w.weather.strength());
     if (!isFinite(w.bike.pos.x + w.bike.vel.length())) throw new Error('NaN long run @' + i);
     const a = alt(w), u = w.bike.up.dot(w.bike.pos.clone().normalize());
-    if (a < 0.05 || a > 30) badAlt++;   // >30 m = leaving the planet
+    // >60 m = leaving the planet: with 30-40 m dunes and a fast bike, big
+    // jumps over a dune crest are normal, flying off into space is not
+    if (a < 0.05 || a > 60) badAlt++;
     if (u < 0.75) badUp++;
 }
 ok('60s chaos: altitude sane', badAlt < 20, 'badAlt=' + badAlt);

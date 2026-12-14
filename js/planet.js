@@ -744,6 +744,49 @@ class Planet {
                 for (let t = 0; t < 6; t++) put(tri[t], cr, cg, cb);
             }
         }
+        // ---- skirts ------------------------------------------------------
+        // Where a fine chunk meets a coarser one the coarse edge is a straight
+        // chord over the fine polyline -> hairline T-junction cracks. A short
+        // vertical skirt along every chunk border fills them: through a crack
+        // you see the skirt, not the sky.
+        const skirtDepth = 4.0;
+        const emitSkirt = (k0, k1) => {
+            if (vOut + 6 > maxQ * 6) return;
+            const ax = cPos[k0 * 3], ay = cPos[k0 * 3 + 1], az = cPos[k0 * 3 + 2];
+            const bx = cPos[k1 * 3], by = cPos[k1 * 3 + 1], bz = cPos[k1 * 3 + 2];
+            const ra = rad[k0], rb = rad[k1];
+            const sa = (ra - skirtDepth) / ra, sb = (rb - skirtDepth) / rb;
+            const P = [ax, ay, az, bx, by, bz, bx * sb, by * sb, bz * sb, ax * sa, ay * sa, az * sa];
+            const e1x = P[3] - P[0], e1y = P[4] - P[1], e1z = P[5] - P[2];
+            const e2x = P[6] - P[0], e2y = P[7] - P[1], e2z = P[8] - P[2];
+            let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            nx /= nl; ny /= nl; nz /= nl;
+            const mx = (P[0] + P[3] + P[6] + P[9]) * 0.25,
+                  my = (P[1] + P[4] + P[7] + P[10]) * 0.25,
+                  mz = (P[2] + P[5] + P[8] + P[11]) * 0.25;
+            const flip = nx * mx + ny * my + nz * mz < 0;
+            if (flip) { nx = -nx; ny = -ny; nz = -nz; }
+            const ord = flip ? [0, 2, 1, 2, 3, 1] : [0, 1, 2, 2, 1, 3];
+            for (let t = 0; t < 6; t++) {
+                const sk = ord[t];
+                const o = vOut * 3, ou = vOut * 2;
+                pos[o] = P[sk * 3]; pos[o + 1] = P[sk * 3 + 1]; pos[o + 2] = P[sk * 3 + 2];
+                nor[o] = nx; nor[o + 1] = ny; nor[o + 2] = nz;
+                col[o] = 0.60; col[o + 1] = 0.44; col[o + 2] = 0.28;
+                uv[ou] = 0; uv[ou + 1] = 0;
+                vOut++;
+            }
+        };
+        {
+            const b0 = 1, b1 = cols + 1;
+            for (let k = 0; k < cols; k++) {
+                emitSkirt(b0 * W + (k + 1), b0 * W + (k + 2));
+                emitSkirt(b1 * W + (k + 1), b1 * W + (k + 2));
+                emitSkirt((k + 1) * W + b0, (k + 2) * W + b0);
+                emitSkirt((k + 1) * W + b1, (k + 2) * W + b1);
+            }
+        }
         const q = vOut / 6;
         // non-indexed geometry: every quad is 6 vertices, so the draw range
         // must count q*6 verts (q*3 silently dropped half of the mesh, which
