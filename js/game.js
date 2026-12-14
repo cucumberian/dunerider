@@ -448,6 +448,7 @@ class Game {
         const d = this._md;
         const LATMAX = 85 * Math.PI / 180;
         const myMax = Math.log(Math.tan(Math.PI / 4 + LATMAX / 2));
+        const sunDir = sky.sunDir;
         for (let py = 0; py < S; py++) {
             const v = (py / (S - 1)) * 2 - 1;
             const my = -v * myMax;
@@ -471,10 +472,19 @@ class Game {
                 else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
                 else if (h < -2) { r = 200; gg = 152; bb2 = 92; }
                 else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
-                // the map is a plain lit atlas: no day/night patch tied to the
-                // sun, so the terrain reads evenly at any time of day
-                const shade = 0.78 + Math.min(0.45, h / 260);
-                data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
+                // day / night on the map: a smooth sun-facing gradient (no flat
+                // bright cap at the subsolar point, no terminator line) plus a
+                // cool tint on the night side so the two read clearly
+                let shade = 0.78 + Math.min(0.45, h / 260);
+                const lf = Math.min(1, Math.max(0, d.dot(sunDir) * 0.5 + 0.5));
+                const dayF = lf * lf * (3 - 2 * lf);
+                shade *= 0.20 + 0.80 * dayF;
+                let cr = r * shade, cg = gg * shade, cb = bb2 * shade;
+                const night = 1 - dayF;
+                cr *= 1 - 0.35 * night;
+                cg *= 1 - 0.12 * night;
+                cb = cb * (1 + 0.95 * night) + 10 * night;
+                data[o] = cr; data[o + 1] = cg; data[o + 2] = cb;
                 data[o + 3] = 255;
             }
         }
