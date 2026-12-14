@@ -386,7 +386,7 @@ class Sky {
         // Dune's orbit and the moons + asteroid belt all share the giant's
         // equatorial plane. The giant's spin axis is its normal, so bands and
         // storms turn around the same equator the satellites orbit in.
-        const orbitRot = new THREE.Euler(-0.55, 0.3, 0.15);
+        const orbitRot = new THREE.Euler(CFG.ORBIT_EULER[0], CFG.ORBIT_EULER[1], CFG.ORBIT_EULER[2]);
         this.orbitQ = new THREE.Quaternion().setFromEuler(orbitRot);
 
         // moons (and the belt) orbiting in the giant's equatorial plane
@@ -591,7 +591,7 @@ class Sky {
         this.yearPhase = 0.6;      // giant's slow orbit around the sun
         // Dune's spin axis: tilted against the ecliptic (= the ring plane),
         // which is what gives the seasons to the day/night circle
-        this.spinAxis = this.ringN.clone().applyAxisAngle(this.ringE1, 0.38).normalize();
+        this.spinAxis = this.ringN.clone().applyAxisAngle(this.ringE1, CFG.DUNE_AXIAL_TILT).normalize();
         this._helio = new THREE.Vector3();
 
         this._worldUp = new THREE.Vector3(0, 1, 0);

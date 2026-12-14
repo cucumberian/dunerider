@@ -23,6 +23,12 @@ const mkWorld = () => {
     const weather = new Weather(42);
     const sand = new SandFX(sceneF, planet);
     const bike = new Bike(sceneF, planet);
+    // same rotating Dune frame as the game: centrifugal + Coriolis forces
+    const oq = new THREE.Quaternion().setFromEuler(new THREE.Euler(...CFG.ORBIT_EULER));
+    const spin = new THREE.Vector3(0, 1, 0).applyQuaternion(oq);
+    const e1 = new THREE.Vector3(1, 0, 0).applyQuaternion(oq);
+    bike.rotAxis = spin.clone().applyAxisAngle(e1, CFG.DUNE_AXIAL_TILT).normalize();
+    bike.rotOmega = Math.PI * 2 / CFG.DAY_LENGTH;
     return { planet, weather, sand, bike };
 };
 const step = (w, inp, secs) => {

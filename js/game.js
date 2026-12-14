@@ -48,6 +48,10 @@ class Game {
         this.terrain.generate(() => {
             this.sand = new SandFX(this.scene, this.terrain);
             this.bike = new Bike(this.scene, this.terrain);
+            // Dune-fixed (rotating) frame: the bike dynamics get Coriolis and
+            // centrifugal terms from the planet's own daily spin.
+            this.bike.rotAxis = this.sky.spinAxis;
+            this.bike.rotOmega = Math.PI * 2 / CFG.DAY_LENGTH;
             // giant sandworm terraforming the dunes + its spice particles
             this.worm = new Worm(this.scene, this.terrain, this.bike.pos);
             this.terrain.worm = this.worm;          // solid body: the bike rides on it

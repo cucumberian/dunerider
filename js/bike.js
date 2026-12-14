@@ -63,7 +63,8 @@ class Bike {
                       fwdP: new THREE.Vector3(), off: new THREE.Vector3(), w: new THREE.Vector3(),
                       wp: new THREE.Vector3(), wd: new THREE.Vector3(), nW: new THREE.Vector3(),
                       up0: new THREE.Vector3(), upAx: new THREE.Vector3(),
-                      velH: new THREE.Vector3(), side: new THREE.Vector3() };
+                      velH: new THREE.Vector3(), side: new THREE.Vector3(),
+                      cor: new THREE.Vector3(), cen: new THREE.Vector3() };
         this._buildMesh(scene);
     }
 
@@ -405,6 +406,19 @@ class Bike {
         const gEff = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
         const altNow = rNow - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
         this.vel.addScaledVector(this.up, -gEff * h);
+        // Dune-fixed frame is rotating: in this frame the inertial sky turns
+        // by +omega around Dune's axis, so the standard rotating-frame terms
+        // are  a_cor = +2 omega (axis x v)  and  a_cf = +omega^2 r_perp
+        // (centrifugal, pushing away from the spin axis).
+        if (this.rotAxis && this.rotOmega) {
+            const ax = this.rotAxis, om = this.rotOmega;
+            T.cor.crossVectors(ax, this.vel).multiplyScalar(2 * om * h);
+            this.vel.add(T.cor);
+            const ar = ax.x * this.pos.x + ax.y * this.pos.y + ax.z * this.pos.z;
+            T.cen.set(this.pos.x - ax.x * ar, this.pos.y - ax.y * ar, this.pos.z - ax.z * ar)
+                .multiplyScalar(om * om * h);
+            this.vel.add(T.cen);
+        }
         const airRho = Math.exp(-Math.max(0, altNow) / 300);
         if (airRho < 1) {
             const vh = this.vel.length();

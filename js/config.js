@@ -39,6 +39,8 @@ const CFG = {
     // sky / weather
     DAY_LENGTH: 420,     // seconds for a full 24h cycle
     START_HOUR: 9.5,
+    ORBIT_EULER: [-0.55, 0.3, 0.15],  // shared plane of Dune's orbit, moons and belt
+    DUNE_AXIAL_TILT: 0.38,            // Dune's spin axis tilt against that plane (rad)
 
     // PS1 look
     RENDER_SCALE: 0.34,  // internal render resolution scale
