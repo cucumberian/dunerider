@@ -224,15 +224,15 @@ const vec3 V3D = vec3(-0.848, -0.139,  0.510);   // small brown oval, ~8S
 const vec3 V4D = vec3( 0.448, -0.559,  0.698);   // white oval, ~34S
 
 void main() {
-    // PS1-style 128x64 equirect texture: the weather is evaluated only at
-    // texel centres (nearest-neighbour), so the atmosphere is a chunky
-    // low-res sprite map instead of a smooth shader gradient.
+    // PS1-style 256x128 equirect texture: the weather is evaluated only at
+    // texel centres (nearest-neighbour), so the atmosphere keeps a chunky
+    // low-res sprite-map look without giant blocks.
     const float PI2 = 6.2831853;
     vec3 p0 = normalize(vObj);
     float lon0 = atan(p0.z, p0.x);
     float lat0 = asin(clamp(p0.y, -1.0, 1.0));
     vec2 tuv = vec2(lon0 / PI2 + 0.5, lat0 / 3.14159265 + 0.5);
-    tuv = (floor(tuv * vec2(128.0, 64.0)) + 0.5) / vec2(128.0, 64.0);
+    tuv = (floor(tuv * vec2(256.0, 128.0)) + 0.5) / vec2(256.0, 128.0);
     float lon = (tuv.x - 0.5) * PI2;
     float lat = (tuv.y - 0.5) * 3.14159265;
     float cl = cos(lat);
@@ -280,127 +280,6 @@ void main() {
     float facing = clamp(dot(N, V), 0.0, 1.0);
     col = col * vLit * (0.72 + 0.28 * facing) + uEmissive * col;
     gl_FragColor = vec4(psxColor(col), 1.0);
-}
-`;
-
-// ---- rings: one procedural mesh, animated density/spokes + planet shadow ---
-const RING_VERT = `
-varying vec3 vL;
-varying vec3 vW;
-varying vec3 vN;
-void main() {
-    vL = position;
-    vec4 wp = modelMatrix * vec4(position, 1.0);
-    vW = wp.xyz;
-    vN = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
-    gl_Position = projectionMatrix * viewMatrix * wp;
-}
-`;
-
-const RING_FRAG = `
-uniform float uTime;
-uniform vec3 uSunDir;
-uniform vec3 uSunCol;
-uniform vec3 uRingEm;
-uniform vec3 uPlanetPos;
-uniform float uPlanetR;
-varying vec3 vL;
-varying vec3 vW;
-varying vec3 vN;
-${PSX_GLSL}
-float hash31(vec3 p) {
-    p = fract(p * 0.1031);
-    p += dot(p, p.yzx + 33.33);
-    return fract((p.x + p.y) * p.z);
-}
-float vnoise(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = mix(hash31(i), hash31(i + vec3(1.0, 0.0, 0.0)), f.x);
-    float b = mix(hash31(i + vec3(0.0, 1.0, 0.0)), hash31(i + vec3(1.0, 1.0, 0.0)), f.x);
-    float c = mix(hash31(i + vec3(0.0, 0.0, 1.0)), hash31(i + vec3(1.0, 0.0, 1.0)), f.x);
-    float d = mix(hash31(i + vec3(0.0, 1.0, 1.0)), hash31(i + vec3(1.0, 1.0, 1.0)), f.x);
-    return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
-}
-
-void main() {
-    // PS1-style 96x256 polar ring texture: snap radius and azimuth to texel
-    // centres so gaps, ringlets and spokes become chunky nearest-filtered
-    // pixels instead of smooth procedural gradients.
-    const float PI2 = 6.2831853;
-    float r = length(vL.xz);
-    float rx = clamp((r - 3460.0) / 1160.0, 0.0, 1.0);
-    float x = (floor(rx * 96.0) + 0.5) / 96.0;
-    float au = atan(vL.z, vL.x) / PI2 + 0.5;
-    float ai = mod(floor(au * 256.0), 256.0);
-    float ang = ((ai + 0.5) / 256.0 - 0.5) * PI2;
-    float rq = 3460.0 + x * 1160.0;
-
-    // radial ring structure: faint C, dense B, Cassini division, A + Encke
-    float dens = 0.0;
-    dens += 0.16 * smoothstep(0.00, 0.03, x) * (1.0 - smoothstep(0.23, 0.26, x));
-    dens += 0.45 * smoothstep(0.26, 0.29, x) * (1.0 - smoothstep(0.31, 0.33, x));
-    dens += 1.00 * smoothstep(0.31, 0.34, x) * (1.0 - smoothstep(0.685, 0.705, x));
-    dens += 0.10 * smoothstep(0.705, 0.715, x) * (1.0 - smoothstep(0.745, 0.755, x));
-    dens += 0.74 * smoothstep(0.745, 0.77, x) * (1.0 - smoothstep(0.955, 0.985, x));
-    dens -= 0.62 * smoothstep(0.878, 0.886, x) * (1.0 - smoothstep(0.897, 0.905, x));
-    dens = max(dens, 0.0);
-
-    // fine ringlets
-    float n1 = vnoise(vec3(x * 95.0, 2.3, 0.0));
-    float n2 = vnoise(vec3(x * 255.0, 7.7, 0.0));
-    float fine = 0.62 * n1 + 0.38 * n2;
-    dens *= 0.55 + 0.85 * fine;
-
-    // spiral density waves in the B ring, travelling slowly
-    float wave = sin(x * 190.0 + 2.0 * ang - uTime * 0.45 + sin(x * 43.0) * 2.5);
-    float waveMask = smoothstep(0.33, 0.40, x) * (1.0 - smoothstep(0.66, 0.72, x));
-    dens *= 1.0 + 0.16 * wave * waveMask;
-    // sparse bright ringlets on top
-    dens += 0.22 * smoothstep(0.80, 0.98, sin(x * 370.0 + n1 * 8.0))
-            * smoothstep(0.05, 0.2, x) * (1.0 - smoothstep(0.9, 0.98, x));
-
-    // spokes: radial streaks that orbit at the local Keplerian speed
-    float sa = ang - uTime * 0.30 * pow(3460.0 / max(rq, 3500.0), 1.5);
-    float spoke = 0.0;
-    if (x > 0.34 && x < 0.88) {
-        // periodic in azimuth so the texel strip wraps without a seam
-        float sn = vnoise(vec3(cos(sa) * 2.6, sin(sa) * 2.6, x * 5.0 + uTime * 0.05));
-        spoke = smoothstep(0.58, 0.82, sn) * smoothstep(0.34, 0.42, x)
-                * (1.0 - smoothstep(0.72, 0.86, x));
-        dens += spoke * 0.42;
-    }
-    float alpha = clamp(dens, 0.0, 1.0) * 0.90;
-    alpha = floor(alpha * 15.0 + 0.5) / 15.0;   // stepped PS1-alpha
-    if (alpha < 0.03) discard;
-
-    vec3 cIn  = vec3(0.50, 0.42, 0.34);
-    vec3 cMid = vec3(0.90, 0.80, 0.62);
-    vec3 cOut = vec3(0.68, 0.60, 0.52);
-    vec3 col = mix(cIn, cMid, smoothstep(0.04, 0.32, x));
-    col = mix(col, cOut, smoothstep(0.55, 0.80, x));
-    col = mix(col, vec3(0.90, 0.88, 0.84), spoke * 0.55);
-    col *= 0.86 + 0.25 * n1;
-
-    vec3 N = normalize(vN);
-    vec3 V = normalize(cameraPosition - vW);
-    float nl = abs(dot(N, uSunDir));
-    float lit = 0.38 + 0.62 * nl;
-    // forward scattering when looking through the ring toward the sun
-    float fwd = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.0);
-    lit += 0.55 * fwd * (1.0 - nl);
-
-    // the planet casts a hard-ish shadow on the far side of the ring
-    float shadow = 1.0;
-    vec3 rel = vW - uPlanetPos;
-    float along = dot(rel, uSunDir);
-    if (along < 0.0) {
-        float perp = length(rel - uSunDir * along);
-        shadow = mix(0.05, 1.0, smoothstep(uPlanetR * 0.97, uPlanetR * 1.04, perp));
-    }
-    vec3 outCol = col * uSunCol * lit * shadow + uRingEm * col * (0.35 + 0.65 * shadow);
-    gl_FragColor = vec4(psxColor(outCol), alpha);
 }
 `;
 
@@ -503,58 +382,16 @@ class Sky {
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
-        // rings: a single procedural mesh (one draw call). The fragment
-        // shader builds the whole radial profile — C/B/A rings, Cassini and
-        // Encke gaps, fine ringlets, travelling density waves, Keplerian
-        // spokes and the planet's shadow — so animating them costs only a
-        // time uniform, not geometry rebuilds.
-        const R0 = 3460, R1 = 4620, SEG = 96;
-        const rpos = [], rnor = [], ridx = [];
-        for (let i = 0; i < SEG; i++) {
-            const a = i / SEG * Math.PI * 2;
-            const ca = Math.cos(a), sa = Math.sin(a);
-            rpos.push(ca * R1, 0, sa * R1, ca * R0, 0, sa * R0);
-            rnor.push(0, 1, 0, 0, 1, 0);
-        }
-        for (let i = 0; i < SEG; i++) {
-            const i0 = i * 2, i1 = ((i + 1) % SEG) * 2;
-            ridx.push(i0, i1, i0 + 1, i0 + 1, i1, i1 + 1);
-        }
         // Orbital (ecliptic) frame: sun, the giant's year and Dune's own orbit
-        // live here. The ring / moon plane is the giant's equator, tilted
-        // ~23 deg against Dune's orbit — otherwise Dune sits exactly in the
-        // ring plane and the rings are forever edge-on (a hairline).
+        // live here. The giant's equator / moon plane is tilted ~23 deg
+        // against Dune's orbit, so the bands and storms spin around a tilted
+        // axis and the moons + belt are not seen edge-on from Dune.
         const orbitRot = new THREE.Euler(-0.55, 0.3, 0.15);
         this.orbitQ = new THREE.Quaternion().setFromEuler(orbitRot);
         this.ringQ = this.orbitQ.clone().multiply(new THREE.Quaternion()
             .setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.40));
-        const rg = new THREE.BufferGeometry();
-        rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rpos), 3));
-        rg.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(rnor), 3));
-        rg.setIndex(ridx);
-        this.ringMat = new THREE.ShaderMaterial({
-            uniforms: {
-                uTime: { value: 0 },
-                uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-                uSunCol: { value: new THREE.Color(1, 1, 1) },
-                uRingEm: { value: new THREE.Color(0, 0, 0) },
-                uPlanetPos: { value: new THREE.Vector3() },
-                uPlanetR: { value: 3400 },
-            },
-            vertexShader: RING_VERT,
-            fragmentShader: RING_FRAG,
-            transparent: true,
-            depthWrite: false,
-            side: THREE.DoubleSide,
-            fog: false,
-        });
-        this.rings = new THREE.Mesh(rg, this.ringMat);
-        this.rings.frustumCulled = false;
-        this.rings.renderOrder = 2;
-        this.rings.quaternion.copy(this.ringQ);
-        this.giantGroup.add(this.rings);
 
-        // moons sharing the ring plane
+        // moons orbiting in the giant's equatorial plane
         this.moonPlane = new THREE.Group();
         this.moonPlane.quaternion.copy(this.ringQ);
         this.giantGroup.add(this.moonPlane);
@@ -859,20 +696,14 @@ class Sky {
         // readable at night (the giant is the whole point of the night sky)
         const selfLit = 0.10 + 0.32 * this.nightFactor;
         for (const m of this.moons) m.mesh.material.emissive.copy(this._c.sun).multiplyScalar(selfLit * 0.8);
-        // animated giant weather + rings: just uniform writes per frame
+        // animated giant weather: just uniform writes per frame
         this._giantTime = (this._giantTime || 0) + dt;
-        const gt = this._giantTime;
         const gu = this.giantMat.uniforms;
-        gu.uTime.value = gt;
+        gu.uTime.value = this._giantTime;
         gu.uSunDir.value.copy(this.helioDir);
         gu.uSunCol.value.setRGB(1.0, 0.90, 0.74).multiplyScalar(0.62 + 0.38 * day);
         gu.uAmb.value.setRGB(0.10, 0.11, 0.15).multiplyScalar(0.55 + 0.45 * day);
         gu.uEmissive.value.copy(this._c.sun).multiplyScalar(selfLit);
-        const ru = this.ringMat.uniforms;
-        ru.uTime.value = gt;
-        ru.uSunDir.value.copy(this.helioDir);
-        ru.uSunCol.value.setRGB(1.0, 0.92, 0.78).multiplyScalar(0.72 + 0.28 * day);
-        ru.uRingEm.value.copy(this._c.sun).multiplyScalar(0.10 + 0.22 * selfLit);
 
         // weather blends fog toward storm orange and cuts visibility
         const storm = weather.stormFactor;
@@ -893,7 +724,6 @@ class Sky {
         this.giantDir.copy(this.ringE1).multiplyScalar(Math.cos(ang))
             .addScaledVector(this.ringE2, Math.sin(ang)).normalize();
         this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, this.DUNE_ORBIT);
-        this.ringMat.uniforms.uPlanetPos.value.copy(this.giantGroup.position);
         this.giantLight.position.copy(this.giantDir).multiplyScalar(100);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
