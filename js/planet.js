@@ -398,7 +398,7 @@ class Planet {
 
     _makeChunkMesh(chunk, tier) {
         const cols = this._tiers[tier].cols, vs = this._tiers[tier].vs;
-        const maxQ = cols * cols * 3;
+        const maxQ = cols * cols * 5;   // tops + worst-case walls, never truncate
         const g = new THREE.BufferGeometry();
         const vc = maxQ * 6;   // non-indexed: 6 verts per quad
         g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));

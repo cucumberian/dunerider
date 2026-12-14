@@ -13,7 +13,6 @@ class Bike {
         this.terrain = terrain;
         this.pos = new THREE.Vector3(0, 3, 300);
         this.vel = new THREE.Vector3();
-        this.yaw = Math.PI;                 // face north, into the dunes
         this.pitch = 0; this.roll = 0;
         this.pitchRate = 0; this.yawRate = 0;
         this.up = new THREE.Vector3(0, 1, 0);
@@ -139,17 +138,18 @@ class Bike {
 
     _step(h, input, weather, sandFX, t) {
         const T = this._tmp, terrain = this.terrain;
-        // gravity to the planet center; above ~250 m the thin air and the
-        // deeper gravity well pull the bike back (no escaping the planet)
-        const altNow = this.pos.length() - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
-        const gEff = CFG.G + (altNow > 250 ? Math.min(6, (altNow - 250) / 120) : 0);
+        // true Newtonian gravity of the planet: g = G0 * (R / r)^2.
+        // Escape velocity ~ sqrt(2*g*R) ≈ 650 km/h — unreachable, so the
+        // bike physically cannot leave; air density thins exponentially.
+        const rNow = this.pos.length();
+        const gEff = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
+        const altNow = rNow - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
         this.vel.addScaledVector(this.up, -gEff * h);
-        if (altNow > 250) {
-            const vr = this.vel.dot(this.up);
-            if (vr > 0) {
-                const damp = Math.exp(-((altNow - 250) / 130) * 3 * h);
-                this.vel.addScaledVector(this.up, -vr * (1 - damp));
-            }
+        const airRho = Math.exp(-Math.max(0, altNow) / 300);
+        if (airRho < 1) {
+            const vh = this.vel.length();
+            const drag = 0.0015 * (1 - airRho) * vh * vh;
+            if (vh > 0.1) this.vel.addScaledVector(this.vel, -drag * h / vh);
         }
 
         const fwdFlat = this.fwdFlat(T.fwd);
@@ -247,6 +247,11 @@ class Bike {
             if (this.crashTimer <= 0) {
                 this.crashed = false; this.roll = 0;
                 this.pitch = groundPitch; this.pitchRate = 0;
+                // right the bike: stance normal from the surface under it
+                terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n);
+                this.up.copy(T.n);
+                this._upT = this._upT || new THREE.Vector3();
+                this._upT.copy(T.n);
                 // reposition cleanly on the ground so the bike can't stay buried
                 const pd2 = this._tv.copy(this.pos).normalize();
                 const gy2 = terrain.radiusAt(pd2);
@@ -281,7 +286,7 @@ class Bike {
                 const alt = this.pos.length()
                     - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z)
                     - CFG.WHEEL_R - CFG.SUS_MAX;
-                if (alt < 3 && this.vel.y < 0) {
+                if (alt < 3 && this.vel.dot(this.up) < 0) {
                     this.pitchRate += (this._gp - this.pitch) * 3 * h;
                 }
             }
@@ -365,6 +370,9 @@ class Bike {
             this.pos.multiplyScalar((this._gndSm + 0.22) / alt);
             const vr = this.vel.dot(this.up);
             if (vr < 0) this.vel.addScaledVector(this.up, -vr * 1.12);
+            // sand absorbs: bounce energy capped (no trampoline launches)
+            const vr2 = this.vel.dot(this.up);
+            if (vr2 > 9) this.vel.addScaledVector(this.up, -(vr2 - 9));
         }
 
         // sink factor for drag / spray

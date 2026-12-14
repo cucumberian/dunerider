@@ -108,8 +108,8 @@ class Game {
     _readInput() {
         const i = this.input, K = this.keys;
         if (this.cameraMode === 4) {
-            // free camera: the bike parks (brakes to a stop)
-            i.throttle = 0; i.brake = 1; i.steer = 0; i.lean = 0; i.hop = false;
+            // free camera: purely observational, does not touch the bike
+            i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false;
             return;
         }
         i.throttle = K.throttle ? 1 : 0;
