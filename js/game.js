@@ -472,19 +472,13 @@ class Game {
                 else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
                 else if (h < -2) { r = 200; gg = 152; bb2 = 92; }
                 else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
-                // day / night on the map: a smooth sun-facing gradient (no flat
-                // bright cap at the subsolar point, no terminator line) plus a
-                // cool tint on the night side so the two read clearly
+                // original day/night shading of the whole-planet map: the day
+                // side stays bright, the night side is dimmed to 24%
                 let shade = 0.78 + Math.min(0.45, h / 260);
-                const lf = Math.min(1, Math.max(0, d.dot(sunDir) * 0.5 + 0.5));
-                const dayF = lf * lf * (3 - 2 * lf);
-                shade *= 0.20 + 0.80 * dayF;
-                let cr = r * shade, cg = gg * shade, cb = bb2 * shade;
-                const night = 1 - dayF;
-                cr *= 1 - 0.35 * night;
-                cg *= 1 - 0.12 * night;
-                cb = cb * (1 + 0.95 * night) + 10 * night;
-                data[o] = cr; data[o + 1] = cg; data[o + 2] = cb;
+                const lit = d.dot(sunDir);
+                const dayF = THREE.MathUtils.smoothstep(lit, -0.10, 0.14);
+                shade *= 0.24 + 0.76 * dayF;
+                data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;
             }
         }
