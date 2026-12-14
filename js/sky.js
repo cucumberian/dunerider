@@ -283,6 +283,71 @@ void main() {
 }
 `;
 
+
+// ---- other planets: cheap PS1-lit banded spheres (no textures) ------------
+const PLANET_VERT = `
+varying vec3 vN;
+varying vec3 vObj;
+void main() {
+    vObj = normalize(position);
+    vN = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
+    gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+}
+`;
+const PLANET_FRAG = `
+uniform vec3 uSunDir;
+uniform vec3 uColA;
+uniform vec3 uColB;
+uniform float uBands;
+uniform float uEmis;
+varying vec3 vN;
+varying vec3 vObj;
+${PSX_GLSL}
+float hash31p(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+void main() {
+    vec3 N = normalize(vN);
+    float mu = dot(N, uSunDir);
+    float day = smoothstep(-0.18, 0.30, mu);
+    float lat = vObj.y;
+    float wob = sin(lat * 9.0) * 0.5 + sin(lat * 21.0 + 1.7) * 0.25;
+    float band = 0.5 + 0.5 * sin(lat * uBands * 3.0 + wob * 2.0);
+    float mott = hash31p(floor(vObj * 18.0) + floor(uColA * 7.0));
+    vec3 base = mix(uColA, uColB, clamp(band * 0.8 + (mott - 0.5) * 0.3 + 0.1, 0.0, 1.0));
+    vec3 col = base * (0.05 + 0.95 * day) + base * uEmis * day;
+    gl_FragColor = vec4(psxColor(col), 1.0);
+}
+`;
+
+// ---- textured moons (Krelln / Arvon around Arrakis) -----------------------
+const MOON_VERT = `
+varying vec3 vN;
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    vN = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
+    gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+}
+`;
+const MOON_FRAG = `
+uniform sampler2D uMap;
+uniform vec3 uSunDir;
+uniform float uEmis;
+varying vec3 vN;
+varying vec2 vUv;
+${PSX_GLSL}
+void main() {
+    vec3 base = texture2D(uMap, vUv).rgb;
+    float mu = dot(normalize(vN), uSunDir);
+    float day = smoothstep(-0.16, 0.28, mu);
+    vec3 col = base * (0.055 + 0.945 * day) + base * uEmis;
+    gl_FragColor = vec4(psxColor(col), 1.0);
+}
+`;
+
 class Sky {
     constructor(scene) {
         this.scene = scene;
@@ -300,6 +365,13 @@ class Sky {
         this.T_GIANT = 9000;       // giant's year around the sun, s
         this.MU_GIANT = 4 * Math.PI * Math.PI * Math.pow(this.DUNE_ORBIT, 3) / (this.T_DUNE * this.T_DUNE);
         this.ORBIT_K = 2 * Math.PI * Math.pow(this.DUNE_ORBIT, 1.5) / this.T_DUNE;
+        // one mu per parent: the sun's mu comes from the giant's year, and it
+        // sets the periods of every other planet around the sun
+        this.MU_SUN = 4 * Math.PI * Math.PI * Math.pow(this.GS_ORBIT, 3) / (this.T_GIANT * this.T_GIANT);
+        this.DUNE_R = 2600;         // Dune's body radius (matches Planet.R)
+        this.SKY_DIST = 15000;      // display distance for the far planets (camera far = 20000)
+        this.SUN_DIST = 16000;      // display distance of the sun object
+        this.MOON_SKY_DIST = 12000; // display distance of Dune's own moons
 
         this.sun = new THREE.DirectionalLight(0xffe8c0, 1.0);
         this.sun.castShadow = false;
@@ -333,19 +405,10 @@ class Sky {
         this.stars.renderOrder = -90;
         scene.add(this.stars);
 
-        // sun & moon discs
-        const disc = (color, r) => {
-            const m = new THREE.Mesh(new THREE.CircleGeometry(r, 16),
-                new THREE.MeshBasicMaterial({ color, fog: false }));
-            m.frustumCulled = false;
-            scene.add(m);
-            return m;
-        };
-        this.sunDisc = disc(0xffd070, 26);
-        this.moonDisc = disc(0xdfe6ff, 16);
-
         this.sunDir = new THREE.Vector3(0, 1, 0);
+        this._uSunDir = { value: new THREE.Vector3(0, 1, 0) };
         this._buildGiant();
+        this._buildSkyBodies();
         this._sunI = 1;
         // color keyframes over the day
         this.stops = [
@@ -597,6 +660,188 @@ class Sky {
         this._worldUp = new THREE.Vector3(0, 1, 0);
     }
 
+    // ---- the rest of the star system: visible sun, other planets and the
+    // two moons of Arrakis (Krelln and Arvon) --------------------------------
+    _buildSkyBodies() {
+        const scene = this.scene;
+        // The Sun as a visible object: bright sphere + additive radial glow
+        this.sunObj = new THREE.Mesh(new THREE.SphereGeometry(170, 16, 12),
+            new THREE.MeshBasicMaterial({ color: 0xfff0b0, fog: false }));
+        this.sunObj.frustumCulled = false;
+        scene.add(this.sunObj);
+        const gc = document.createElement('canvas');
+        gc.width = gc.height = 64;
+        const g2 = gc.getContext('2d');
+        const grad = g2.createRadialGradient(32, 32, 0, 32, 32, 32);
+        grad.addColorStop(0.0, 'rgba(255,246,205,1)');
+        grad.addColorStop(0.22, 'rgba(255,214,120,0.75)');
+        grad.addColorStop(0.55, 'rgba(255,150,50,0.20)');
+        grad.addColorStop(1.0, 'rgba(255,120,30,0)');
+        g2.fillStyle = grad;
+        g2.fillRect(0, 0, 64, 64);
+        this.sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: new THREE.CanvasTexture(gc), blending: THREE.AdditiveBlending,
+            transparent: true, depthWrite: false, fog: false,
+        }));
+        this.sunGlow.scale.set(1500, 1500, 1);
+        this.sunGlow.frustumCulled = false;
+        this.sunGlow.renderOrder = -80;
+        scene.add(this.sunGlow);
+
+        // planets orbiting the SINGLE sun (Kepler around MU_SUN). Order from
+        // the star: Себан (1), Менарис (2), [Арракис/Дюна orbits Вен], Экстарис
+        // (4, small gas giant), Вен (5, the huge gas giant rendered by
+        // _buildGiant at GS_ORBIT), Ревона (6, icy edge).
+        const pdefs = [
+            { name: 'Себан',    a: 6500,  r: 150, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
+            { name: 'Менарис',  a: 9500,  r: 210, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
+            { name: 'Экстарис', a: 12500, r: 115, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
+            { name: 'Вен',      a: this.GS_ORBIT, r: 0, giant: true },
+            { name: 'Ревона',   a: 30000, r: 95,  colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
+        ];
+        this.planets = [];
+        for (const d of pdefs) {
+            const pl = {
+                name: d.name, a: d.a, r: d.r, giant: !!d.giant, mesh: null,
+                ang: d.phase || 0,
+                sp: Math.sqrt(this.MU_SUN / (d.a * d.a * d.a)),
+                spin: 0, spRate: d.spin || 0,
+            };
+            if (!d.giant) {
+                const mat = new THREE.ShaderMaterial({
+                    uniforms: {
+                        uSunDir: this._uSunDir,
+                        uColA: { value: new THREE.Color(d.colA) },
+                        uColB: { value: new THREE.Color(d.colB) },
+                        uBands: { value: d.bands },
+                        uEmis: { value: d.emis },
+                    },
+                    vertexShader: PLANET_VERT,
+                    fragmentShader: PLANET_FRAG,
+                    fog: false,
+                });
+                const mesh = new THREE.Mesh(new THREE.SphereGeometry(d.r, 14, 10), mat);
+                mesh.frustumCulled = false;
+                mesh.rotation.z = d.tilt || 0;
+                scene.add(mesh);
+                pl.mesh = mesh;
+            }
+            this.planets.push(pl);
+        }
+
+        // ---- the two moons of Arrakis (Dune) ------------------------------
+        // They orbit Dune in its equatorial plane (normal = spinAxis), prograde.
+        const muDune = CFG.G * this.DUNE_R * this.DUNE_R;
+        let b1 = new THREE.Vector3(1, 0, 0).cross(this.spinAxis);
+        if (b1.lengthSq() < 1e-4) b1.set(0, 0, 1);
+        b1.normalize();
+        const b2 = new THREE.Vector3().crossVectors(this.spinAxis, b1).normalize();
+        this.duneMoonBasis = { b1, b2 };
+
+        // procedural pixelated textures (128x64, nearest-filtered, PS1 look)
+        const baseTex = (hex, seed, drawFn) => {
+            const c = document.createElement('canvas');
+            c.width = 128; c.height = 64;
+            const ctx = c.getContext('2d');
+            const img = ctx.createImageData(128, 64);
+            const nz = new Noise(seed);
+            const br = (hex >> 16) & 255, bg = (hex >> 8) & 255, bb = hex & 255;
+            for (let y = 0; y < 64; y++) {
+                for (let x = 0; x < 128; x++) {
+                    const n = nz.n2(x * 0.06, y * 0.06) * 0.30 + nz.n2(x * 0.16, y * 0.16) * 0.18;
+                    const k = 0.78 + n;
+                    const o = (y * 128 + x) * 4;
+                    img.data[o] = Math.min(255, br * k);
+                    img.data[o + 1] = Math.min(255, bg * k);
+                    img.data[o + 2] = Math.min(255, bb * k);
+                    img.data[o + 3] = 255;
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+            drawFn(ctx);
+            const tex = new THREE.CanvasTexture(c);
+            tex.magFilter = tex.minFilter = THREE.NearestFilter;
+            return tex;
+        };
+
+        // Креллн: dark spots forming a desert kangaroo-mouse (Muad'Dib)
+        const drawKrelln = (ctx) => {
+            ctx.save();
+            ctx.translate(64, 35);
+            ctx.rotate(-0.10);
+            ctx.fillStyle = 'rgba(44, 36, 28, 0.88)';
+            ctx.strokeStyle = 'rgba(44, 36, 28, 0.88)';
+            ctx.lineCap = 'round';
+            ctx.lineWidth = 3.2;
+            ctx.beginPath(); ctx.moveTo(7, 6); ctx.quadraticCurveTo(28, 15, 37, -5); ctx.stroke();
+            ctx.beginPath(); ctx.ellipse(0, 4, 9, 13, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(-2, -11, 6.5, 6, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(-8, -20, 3.2, 8, -0.35, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(3, -21, 3.2, 8, 0.35, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(-6, 15, 5.5, 3, 0.2, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(6, 15, 5.5, 3, -0.2, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(-6, -2, 2.2, 4.5, 0.3, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(4, -2, 2.2, 4.5, -0.3, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+        };
+        // Арвон: relief pattern of a human fist (knuckles, thumb, wrist)
+        const drawArvon = (ctx) => {
+            ctx.save();
+            ctx.translate(64, 33);
+            const dark = 'rgba(34, 28, 22, 0.62)';
+            const light = 'rgba(255, 246, 224, 0.62)';
+            const shapes = (dx, dy, fill) => {
+                ctx.fillStyle = fill;
+                ctx.fillRect(-9 + dx, 16 + dy, 18, 12);          // wrist
+                ctx.beginPath(); ctx.ellipse(dx, 8 + dy, 15, 14, 0, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.ellipse(-11 + dx, -10 + dy, 4.2, 9, -0.12, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.ellipse(-4 + dx, -14 + dy, 4.2, 10, -0.04, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.ellipse(3 + dx, -14 + dy, 4.2, 10, 0.04, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.ellipse(10 + dx, -10 + dy, 4.0, 9, 0.12, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.ellipse(-15 + dx, -1 + dy, 4.4, 9, -0.65, 0, Math.PI * 2); ctx.fill();
+            };
+            shapes(2.5, 3, dark);
+            shapes(-0.7, -1.5, light);
+            ctx.strokeStyle = 'rgba(48, 38, 28, 0.62)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(-8, -8); ctx.lineTo(-7, 5);
+            ctx.moveTo(-1, -12); ctx.lineTo(-1, 4);
+            ctx.moveTo(6, -9); ctx.lineTo(5, 5);
+            ctx.stroke();
+            ctx.restore();
+        };
+
+        const md = [
+            { name: 'Креллн', orb: 14000, r: 225, hex: 0xc4b8a4, seed: 911, phase: 0.8, spin: 0.035, draw: drawKrelln },
+            { name: 'Арвон',  orb: 21000, r: 180, hex: 0xb6aa96, seed: 912, phase: 3.5, spin: -0.028, draw: drawArvon },
+        ];
+        this.duneMoons = md.map((d) => {
+            const mat = new THREE.ShaderMaterial({
+                uniforms: {
+                    uMap: { value: baseTex(d.hex, d.seed, d.draw) },
+                    uSunDir: this._uSunDir,
+                    uEmis: { value: 0.05 },
+                },
+                vertexShader: MOON_VERT,
+                fragmentShader: MOON_FRAG,
+                fog: false,
+            });
+            const mesh = new THREE.Mesh(new THREE.SphereGeometry(d.r, 14, 10), mat);
+            mesh.frustumCulled = false;
+            scene.add(mesh);
+            return {
+                name: d.name, orb: d.orb, r: d.r, mesh,
+                ang: d.phase, sp: Math.sqrt(muDune / (d.orb * d.orb * d.orb)),
+                spin: 0, spRate: d.spin,
+            };
+        });
+
+        this._pdir = new THREE.Vector3();
+        this._mdir = new THREE.Vector3();
+        this._mup = new THREE.Vector3();
+    }
+
     _sample(t) {
         const s = this.stops;
         let a = s[0], b = s[s.length - 1];
@@ -630,6 +875,17 @@ class Sky {
         this.giant.quaternion.copy(this.orbitQ).multiply(spinQ);
         for (const m of this.moons) m.ang += m.sp * dt;
         for (const br of this.beltRings) br.pts.rotation.y += br.sp * dt;
+        // other planets around the sun and Dune's two moons (Kepler parents)
+        for (const pl of this.planets) {
+            if (!pl.mesh) continue;
+            pl.ang = (pl.ang + pl.sp * dt) % (Math.PI * 2);
+            pl.spin += pl.spRate * dt;
+            pl.mesh.rotation.y = pl.spin;
+        }
+        for (const m of this.duneMoons) {
+            m.ang = (m.ang + m.sp * dt) % (Math.PI * 2);
+            m.spin += m.spRate * dt;
+        }
         // each asteroid tumbles around its own random axis (vertex shader)
         this._beltTime += dt;
         if (this.beltMat && this.beltMat.userData.shader) {
@@ -674,6 +930,8 @@ class Sky {
         this.sunDir.copy(this._helio).applyAxisAngle(this.spinAxis, spin).normalize();
         // stars turn with the sun: both are fixed in inertial space, Dune spins
         this.stars.quaternion.setFromAxisAngle(this.spinAxis, spin);
+        // world-space sun direction for every body shader (planets, Dune's moons)
+        this._uSunDir.value.copy(this.sunDir);
 
         // sun altitude over the LOCAL horizon (the radial), never world Y:
         // on a sphere the world Y says nothing about where you are standing
@@ -741,15 +999,50 @@ class Sky {
         }
 
         this.stars.position.copy(camera.position);
-        this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 16000);
-        this.sunDisc.lookAt(camera.position);
-        this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -16000);
-        this.moonDisc.lookAt(camera.position);
+        // the Sun is a real sky object (sphere + additive glow)
+        this.sunObj.position.copy(camera.position).addScaledVector(this.sunDir, this.SUN_DIST);
+        this.sunGlow.position.copy(this.sunObj.position);
         const alt = this.sunAlt === undefined ? this.sunDir.y : this.sunAlt;
         const sunUp = alt > -0.09;
-        const moonUp = alt < 0.09;
-        this.sunDisc.visible = sunUp;
-        this.moonDisc.visible = moonUp;
+        this.sunObj.visible = sunUp;
+        this.sunGlow.visible = sunUp;
+
+        // other planets around the sun: direction from Dune = planet's
+        // heliocentric position minus Dune's (giant position + Dune offset),
+        // then rotated by the same daily sky angle as the sun/stars
+        const cy = Math.cos(this.yearPhase), sy = Math.sin(this.yearPhase);
+        const co = Math.cos(this.orbitPhase), so = Math.sin(this.orbitPhase);
+        const dE1 = this.GS_ORBIT * cy + this.DUNE_ORBIT * co;
+        const dE2 = this.GS_ORBIT * sy + this.DUNE_ORBIT * so;
+        for (const pl of this.planets) {
+            if (!pl.mesh) continue;
+            const px = pl.a * Math.cos(pl.ang) - dE1;
+            const py = pl.a * Math.sin(pl.ang) - dE2;
+            this._pdir.copy(this.ringE1).multiplyScalar(px)
+                .addScaledVector(this.ringE2, py).normalize()
+                .applyAxisAngle(this.spinAxis, spin);
+            pl.mesh.position.copy(camera.position).addScaledVector(this._pdir, this.SKY_DIST);
+        }
+
+        // Dune's two moons: orbit Dune in its equatorial plane, turn with the
+        // daily sky; hide them while they are below the local horizon / behind
+        // the planet
+        const upc = this._mup.copy(camera.position);
+        if (upc.lengthSq() < 1) upc.set(0, 1, 0); else upc.normalize();
+        for (const m of this.duneMoons) {
+            const ca = Math.cos(m.ang), sa = Math.sin(m.ang);
+            this._mdir.copy(this.duneMoonBasis.b1).multiplyScalar(ca)
+                .addScaledVector(this.duneMoonBasis.b2, sa)
+                .applyAxisAngle(this.spinAxis, spin);
+            this._mdir.multiplyScalar(m.orb).sub(camera.position);
+            const above = this._mdir.dot(upc) > 0.0;
+            m.mesh.visible = above;
+            if (above) {
+                this._mdir.normalize();
+                m.mesh.position.copy(camera.position).addScaledVector(this._mdir, this.MOON_SKY_DIST);
+                m.mesh.rotation.y = m.spin;
+            }
+        }
     }
 
     clockString() {
