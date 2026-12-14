@@ -203,8 +203,6 @@ class Bike {
         // so ripple noise doesn't jerk the bike off the radial
         if (contacts === 2 && this.vel.dot(this.up) < 1) {
             terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n);
-            const rad = T.n0.copy(this.pos).normalize();
-            T.n.lerp(rad, 0.45).normalize();          // soften the slope
             this._upT = this._upT || new THREE.Vector3().copy(this.up);
             this._upT.lerp(T.n, Math.min(1, 3 * h)).normalize();
             this.up.lerp(this._upT, Math.min(1, 5 * h)).normalize();

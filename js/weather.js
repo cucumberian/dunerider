@@ -2,7 +2,7 @@
 class Weather {
     constructor(seed) {
         this.noise = new Noise(seed + 999);
-        this.wind = { x: 1, z: 0.2 };
+        this.wind = { x: 1, y: 0, z: 0.2 };
         this.windSpeed = 4;
         this.gust = 0;
         this.t = 0;

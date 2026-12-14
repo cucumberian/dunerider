@@ -226,8 +226,8 @@ class Game {
             this.camera.position.addScaledVector(up, (Math.random() - 0.5) * sh);
         }
         this.camera.lookAt(this.camLook);
-        // keep camera up aligned with the bike's radial up
-        this.camera.up.copy(up);
+        // camera oriented by the radial from the planet's center of mass
+        this.camera.up.copy(this.camera.position).normalize();
     }
 
     _landmarks() {
@@ -391,13 +391,6 @@ class Game {
                 if (this.trickTimer <= 0) document.getElementById('popup').className = '';
             }
             this.renderer.render(this.scene, this.camera);
-            if (!this._statT || performance.now() - this._statT > 2000) {
-                this._statT = performance.now();
-                console.log('RENDER tris:', this.renderer.info.render.triangles,
-                    'calls:', this.renderer.info.render.calls,
-                    'chunks:', this.terrain.chunks.size, 'queue:', this.terrain.buildQueue.length,
-                    'bikeY:', this.bike.pos.length().toFixed(1));
-            }
             } catch (e) {
                 if (!this._errLogged) {
                     this._errLogged = true;
