@@ -468,13 +468,23 @@ class Game {
                 const o = (py * S + px) * 4;
                 const h = t.radiusAtXYZ(d.x, d.y, d.z) - t.R;
                 let r = 214, gg = 164, bb2 = 96;
-                const salt = d.dot(t.dirSalt), bd = d.dot(t.dirBadland), mtn = d.dot(t.axisMount);
+                const salt = d.dot(t.dirSalt), bd = d.dot(t.dirBadland);
                 const dunes = Math.max(
                     Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes1) - 0.45)) / 0.24, 2)),
                     Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes2) + 0.3)) / 0.22, 2)));
                 if (salt > 0.965) { r = 235; gg = 226; bb2 = 205; }
                 else if (bd > 0.95) { const band = Math.floor(h / 14) % 2; r = band ? 158 : 199; gg = band ? 102 : 133; bb2 = band ? 77 : 97; }
-                else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
+                else if (h > 110) {
+                    // rocky highlands: only where the ground is really high.
+                    // The old `mtn > 0.72` painted a huge direction cap gray
+                    // even over ordinary sand, so the map disagreed with the
+                    // terrain the rider actually sees.
+                    const s2 = Math.min(1, (h - 110) / 200);
+                    const tk = Math.min(1, 1.5 * s2);
+                    r = 214 * (1 - tk) + 150 * tk;
+                    gg = 164 * (1 - tk) + 126 * tk;
+                    bb2 = 96 * (1 - tk) + 104 * tk;
+                }
                 else if (h < -2) { r = 200; gg = 152; bb2 = 92; }
                 else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
                 // original day/night shading of the whole-planet map: the day
