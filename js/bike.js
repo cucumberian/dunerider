@@ -29,6 +29,7 @@ class Bike {
         this.crashed = false; this.crashTimer = 0;
         this.events = [];
         this.speedKmh = 0;
+        this._gp = 0;                 // smoothed target pitch (kills voxel-step noise)
         this.groundSm = [0, 0];       // stair-smoothed ground under each wheel
         this.wheelGy = [0, 0];
         this._gndSm = 0;              // smoothed ground under the bike center
@@ -106,7 +107,7 @@ class Bike {
         this.crashed = false; this.crashTimer = 0;
         this.air = false; this.airTime = 0; this.rotAcc = 0;
         this.wheelieTime = 0; this.stoppieTime = 0; this.wheelieAwarded = false;
-        this.groundTime = 0.18;
+        this.groundTime = 0.25;
         for (let i = 0; i < 2; i++) {
             const s = i === 0 ? 1 : -1;
             this.groundSm[i] = this.terrain.height(x + Math.sin(yaw) * CFG.WHEELBASE / 2 * s,
@@ -177,16 +178,19 @@ class Bike {
             }
         }
         const anyContact = contacts > 0;
-        if (anyContact) this.groundTime = 0.18; else this.groundTime -= h;
+        if (anyContact) this.groundTime = 0.25; else this.groundTime -= h;
 
-        // align up axis with ground normal when grounded
-        if (contacts === 2 || (contacts === 1 && !this.air)) {
+        // align up axis with ground normal only when both wheels agree
+        if (contacts === 2 && this.vel.y < 1) {
             terrain.normal(this.pos.x, this.pos.z, T.n);
-            if (this.vel.y < 1) this.up.lerp(T.n, Math.min(1, 8 * h)).normalize();
+            this.up.lerp(T.n, Math.min(1, 5 * h)).normalize();
         }
 
-        // slope along heading (from smoothed wheel heights) -> target pitch
-        const groundPitch = Math.atan2(this.wheelGy[0] - this.wheelGy[1], CFG.WHEELBASE);
+        // slope along heading (from smoothed wheel heights), low-passed so
+        // voxel steps don't jerk the pitch target around
+        const gpRaw = Math.atan2(this.wheelGy[0] - this.wheelGy[1], CFG.WHEELBASE);
+        this._gp += (gpRaw - this._gp) * Math.min(1, 6 * h);
+        const groundPitch = this._gp;
 
         if (this.crashed) {
             this.crashTimer -= h;
@@ -202,7 +206,7 @@ class Bike {
             const lean = input.lean;
             if (anyContact) {
                 this.pitchRate += (groundPitch - this.pitch) * 6 * h;
-                this.pitchRate -= this.pitchRate * 3 * h;
+                this.pitchRate -= this.pitchRate * 4 * h;
                 this.pitchRate += lean * 4.2 * h;
                 // keep wheelies/stoppies within sane bounds
                 const lim = this.contacts[1] ? 1.25 : -0.55;
@@ -219,7 +223,8 @@ class Bike {
             const speed = this.vel.length();
             const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
             const steerAuth = anyContact ? 1 : 0.35;
-            const targetYawRate = input.steer * 2.3 * Math.min(1, speed / 7) * steerAuth * dirF;
+            const targetYawRate = input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
+                (1 + speed * 0.015);
             this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
             this.yaw += this.yawRate * h;
             const rollTarget = -input.steer * (0.28 + speed * 0.006) + lean * 0.25;
@@ -308,8 +313,8 @@ class Bike {
                 if (n > 0) sandFX.wheel(cp.x, cp.y, cp.z, this.vel.x, this.vel.z, n);
             }
             // carving tracks into the sand
-            if (spd > 1.5) {
-                const depth = Math.min(1.6, 0.4 + this.sink * 2.2) * Math.min(1, spd / 12);
+            if (spd > 2) {
+                const depth = Math.min(1.1, 0.2 + this.sink * 1.4) * Math.min(1, spd / 14);
                 for (let i = 0; i < 2; i++) {
                     if (!this.contacts[i]) continue;
                     const cp = i === 1 ? this._rearContact : this._frontContact;
@@ -325,9 +330,9 @@ class Bike {
             this.airTime += h;
         } else if (this.air) {
             this.air = false;
-            // harsh landing check
+            // harsh landing check: only after a real jump, not voxel bumps
             const mismatch = Math.abs(normAngle(this.pitch - groundPitch));
-            if (mismatch > 0.95 && this.vel.length() > 8) {
+            if (this.airTime > 0.5 && mismatch > 1.15 && this.vel.length() > 9) {
                 this.crashed = true; this.crashTimer = 1.4;
                 this.vel.multiplyScalar(0.25);
                 this.events.push({ type: 'crash' });
@@ -359,7 +364,7 @@ class Bike {
     }
 
     update(dt, input, weather, sandFX) {
-        const sub = 2, h = dt / sub;
+        const sub = 3, h = dt / sub;
         for (let s = 0; s < sub; s++) this._step(h, input, weather, sandFX);
         this.speedKmh = this.vel.length() * 3.6;
         this._updateMesh(dt);

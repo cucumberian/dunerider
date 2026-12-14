@@ -15,7 +15,7 @@ class Game {
         this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
         this.renderer.setPixelRatio(1);
         this.scene = new THREE.Scene();
-        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 1200);
+        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 3200);
 
         this.sky = new Sky(this.scene);
         this.weather = new Weather(42);

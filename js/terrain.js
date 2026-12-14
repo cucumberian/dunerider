@@ -8,7 +8,7 @@ class Terrain {
         this.GSTEP = 2;                   // global grid step
         this.GN = this.SIZE / this.GSTEP + 1;   // 801 verts per side
         this.CHUNK = 80;                  // chunk size in meters
-        this.VS = 2;                      // near voxel size (block edge, meters)
+        this.VS = 1;                      // physics voxel quantization (meters)
         this.CRES = 40;                   // full-res verts per chunk side
         this.base = new Float32Array(this.GN * this.GN);
         this.delta = new Float32Array(this.GN * this.GN);  // deformable sand
@@ -183,29 +183,39 @@ class Terrain {
     }
 
     // ---------------- runtime sampling ----------------
-    _colRaw(gi, gj) {
-        const i = Math.min(this.GN - 1, Math.max(0, gi));
-        const j = Math.min(this.GN - 1, Math.max(0, gj));
-        const k = j * this.GN + i;
-        return this.base[k] + this.delta[k];
+    // raw (unquantized) height, bilinear on the 2m data grid — fully
+    // position-based: independent of bike heading and mesh tiers
+    _colAt(fx, fz) {
+        const gn = this.GN;
+        const i = Math.min(gn - 2, Math.max(0, Math.floor(fx)));
+        const j = Math.min(gn - 2, Math.max(0, Math.floor(fz)));
+        const tx = Math.min(1, Math.max(0, fx - i)), tz = Math.min(1, Math.max(0, fz - j));
+        const k = j * gn + i;
+        const h00 = this.base[k] + this.delta[k],       h10 = this.base[k + 1] + this.delta[k + 1];
+        const h01 = this.base[k + gn] + this.delta[k + gn], h11 = this.base[k + gn + 1] + this.delta[k + gn + 1];
+        return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
     }
 
     _quant(h, vs) { return Math.round(h / vs) * vs; }
 
-    // blocky height: the top of the voxel column containing the point,
-    // exactly what the rendered block top face is
+    _colHq(fx, fz, vs) { return this._quant(this._colAt(fx, fz), vs); }
+
+    // ground height: top of the 1m voxel column containing the point
     height(x, z) {
-        const gx = Math.floor((x + this.HALF) / this.GSTEP);
-        const gz = Math.floor((z + this.HALF) / this.GSTEP);
-        if (gx < 0 || gz < 0 || gx > this.GN - 1 || gz > this.GN - 1) return 0;
-        return this._quant(this._colRaw(gx, gz), this.VS);
+        const c = Math.floor((x + this.HALF) / this.VS), d = Math.floor((z + this.HALF) / this.VS);
+        if (c < 0 || d < 0 || c >= (this.SIZE / this.VS) || d >= (this.SIZE / this.VS)) return 0;
+        const fx = (c + 0.5) * this.VS / this.GSTEP, fz = (d + 0.5) * this.VS / this.GSTEP;
+        return this._quant(this._colAt(fx, fz), this.VS);
     }
 
+    // smooth normal from raw heights (no voxel steps in the physics)
     normal(x, z, out) {
-        const e = 1.5;
-        out.set(this.height(x - e, z) - this.height(x + e, z), 2 * e,
-                this.height(x, z - e) - this.height(x, z + e)).normalize();
-        return out;
+        const e = 1.5, H = this.HALF, G = this.GSTEP;
+        const hx1 = this._colAt((x - e + H) / G, (z + H) / G);
+        const hx2 = this._colAt((x + e + H) / G, (z + H) / G);
+        const hz1 = this._colAt((x + H) / G, (z - e + H) / G);
+        const hz2 = this._colAt((x + H) / G, (z + e + H) / G);
+        return out.set(hx1 - hx2, 2 * e, hz1 - hz2).normalize();
     }
 
     // ---------------- voxel rendering ----------------
@@ -269,10 +279,10 @@ class Terrain {
                     gj0: (cz * this.CHUNK) / this.GSTEP,
                     dirty: true, age: Math.random() * 0.4,
                 };
-                ch.full = this._makeVoxelMesh(ch, this.VS);
-                ch.lod = this._makeVoxelMesh(ch, this.VS * 4);
+                ch.fine = null;   // 1m voxels, allocated near the bike
+                ch.base = null;   // 2m voxels, mid ring
+                ch.lod = this._makeVoxelMesh(ch, 8);
                 this.chunks.push(ch);
-                this.scene.add(ch.full);
                 this.scene.add(ch.lod);
             }
         }
@@ -280,14 +290,14 @@ class Terrain {
 
     _makeVoxelMesh(ch, vs) {
         const ncols = this.CHUNK / vs;
-        const maxQ = ncols * ncols * 4;      // tops + worst-case walls
+        const maxQ = ncols * ncols * 3;      // tops + realistic wall budget
         const g = new THREE.BufferGeometry();
         const vc = maxQ * 4;
         g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));
         g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));
         g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));
         g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vc * 2), 2));
-        const idx = new Uint16Array(maxQ * 6);
+        const idx = new Uint32Array(maxQ * 6);
         for (let q = 0; q < maxQ; q++) {
             const b = q * 4, o = q * 6;
             idx[o] = b; idx[o + 1] = b + 1; idx[o + 2] = b + 2;
@@ -310,7 +320,7 @@ class Terrain {
         const vs = u.vs, ncols = u.ncols, maxQ = u.maxQ, gn = this.GN;
         const pos = g.attributes.position.array, nor = g.attributes.normal.array;
         const col = g.attributes.color.array, uv = g.attributes.uv.array;
-        const half = this.CHUNK / 2, gs = vs / this.GSTEP;
+        const half = this.CHUNK / 2;
         const N = this.noise;
         let q = 0;
         // CCW quad emitter: BL, BR, TL, TR + outward normal
@@ -327,22 +337,23 @@ class Terrain {
         };
         for (let cj = 0; cj < ncols; cj++) {
             for (let ci = 0; ci < ncols; ci++) {
-                const gx = ch.gi0 + ci * gs, gz = ch.gj0 + cj * gs;
+                const fx = (ch.x0 + ci * vs + vs / 2 + this.HALF) / this.GSTEP;
+                const fz = (ch.z0 + cj * vs + vs / 2 + this.HALF) / this.GSTEP;
                 const lx = ci * vs - half, lz = cj * vs - half;
-                const k = gz * gn + gx;
-                const H = this._quant(this.base[k] + this.delta[k], vs);
-                const hl = this._colRaw(gx - 1, gz), hr = this._colRaw(gx + 1, gz);
-                const hd = this._colRaw(gx, gz - 1), hu = this._colRaw(gx, gz + 1);
-                const sl = Math.hypot((hr - hl) / 4, (hu - hd) / 4);
+                const H = this._colHq(fx, fz, vs);
+                const sl = Math.hypot(
+                    (this._colAt(fx + 1, fz) - this._colAt(fx - 1, fz)) / 4,
+                    (this._colAt(fx, fz + 1) - this._colAt(fx, fz - 1)) / 4);
                 const rocky = THREE.MathUtils.clamp(sl * 1.3 - 0.32 + Math.max(0, H - 30) * 0.012, 0, 1);
-                const jit = 0.9 + N._hash(gx * 3 + 7, gz * 5 + 3) * 0.18;
+                const jit = 0.9 + N._hash(Math.round(fx * 2) * 3 + 7, Math.round(fz * 2) * 5 + 3) * 0.18;
                 const shade = THREE.MathUtils.clamp(0.74 + H * 0.003, 0.45, 1.05) * jit;
                 const c = [
                     (0.93 + rocky * -0.35) * shade,
                     (0.74 + rocky * -0.24) * shade,
                     0.47 * shade,
                 ];
-                const wx = ch.x0 + ci * vs, wz = ch.z0 + cj * vs;
+                const wx = ch.x0 + ci * vs, wz = ch.z0 + cj * vs;  // column min corner
+                const gs2 = vs / this.GSTEP;   // neighbour offset in data-grid units
                 // top face (z descending keeps the winding CCW from above)
                 emit(
                     [[lx, H, lz + vs], [lx + vs, H, lz + vs], [lx, H, lz], [lx + vs, H, lz]],
@@ -351,25 +362,25 @@ class Terrain {
                      [wx / vs, wz / vs], [(wx + vs) / vs, wz / vs]]
                 );
                 // side walls where the neighbour column is lower
-                const yb = this._colHq(gx + gs, gz, vs);        // +x neighbour
+                const yb = this._colHq(fx + gs2, fz, vs);       // +x neighbour
                 if (yb < H - 0.01) emit(
                     [[lx + vs, yb, lz + vs], [lx + vs, yb, lz], [lx + vs, H, lz + vs], [lx + vs, H, lz]],
                     [1, 0, 0], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
                     [[(wz + vs) / vs, yb / vs], [wz / vs, yb / vs], [(wz + vs) / vs, H / vs], [wz / vs, H / vs]]
                 );
-                const yn = this._colHq(gx - gs, gz, vs);        // -x neighbour
+                const yn = this._colHq(fx - gs2, fz, vs);       // -x neighbour
                 if (yn < H - 0.01) emit(
                     [[lx, yn, lz], [lx, yn, lz + vs], [lx, H, lz], [lx, H, lz + vs]],
                     [-1, 0, 0], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
                     [[wz / vs, yn / vs], [(wz + vs) / vs, yn / vs], [wz / vs, H / vs], [(wz + vs) / vs, H / vs]]
                 );
-                const yp = this._colHq(gx, gz + gs, vs);        // +z neighbour
+                const yp = this._colHq(fx, fz + gs2, vs);       // +z neighbour
                 if (yp < H - 0.01) emit(
                     [[lx, yp, lz + vs], [lx + vs, yp, lz + vs], [lx, H, lz + vs], [lx + vs, H, lz + vs]],
                     [0, 0, 1], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
                     [[wx / vs, yp / vs], [(wx + vs) / vs, yp / vs], [wx / vs, H / vs], [(wx + vs) / vs, H / vs]]
                 );
-                const ym = this._colHq(gx, gz - gs, vs);        // -z neighbour
+                const ym = this._colHq(fx, fz - gs2, vs);       // -z neighbour
                 if (ym < H - 0.01) emit(
                     [[lx + vs, ym, lz], [lx, ym, lz], [lx + vs, H, lz], [lx, H, lz]],
                     [0, 0, -1], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
@@ -382,11 +393,6 @@ class Terrain {
         g.attributes.normal.needsUpdate = true;
         g.attributes.color.needsUpdate = true;
         g.attributes.uv.needsUpdate = true;
-    }
-
-    // quantized column height (blocky top surface)
-    _colHq(gi, gj, vs) {
-        return this._quant(this._colRaw(gi, gj), vs);
     }
 
     _buildRocks() {
@@ -423,7 +429,10 @@ class Terrain {
             else if (d < r * 1.9) w = -0.3 * Math.cos(((d - r) / (r * 0.9)) * Math.PI * 0.5);
             else continue;
             const k = j * gn + i;
-            this.delta[k] = THREE.MathUtils.clamp(this.delta[k] - depth * w, -CFG.MAX_DELTA, CFG.MAX_DELTA);
+            const target = this.delta[k] - depth * w;
+            // hollows stop at track depth; side ridges capped lower
+            this.delta[k] = w > 0 ? Math.max(target, -CFG.TRACK_MAX)
+                                  : Math.min(target, CFG.TRACK_MAX * 0.7);
             const cx = Math.floor((i * gs) / this.CHUNK), cz = Math.floor((j * gs) / this.CHUNK);
             if (cx < this.nChunks && cz < this.nChunks) this.chunks[cz * this.nChunks + cx].dirty = true;
         }
@@ -435,9 +444,30 @@ class Terrain {
         const pcz = Math.floor((pz + this.HALF) / this.CHUNK);
         for (const ch of this.chunks) {
             const d = Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz));
-            ch.full.visible = d <= 1;      // detailed 2m voxels right around the bike
-            ch.lod.visible = d > 1 && d <= 4;
+            // lazy tier allocation: 1m blocks under the bike, 2m mid ring
+            if (d <= 1 && !ch.fine) {
+                ch.fine = this._makeVoxelMesh(ch, 1);
+                this.scene.add(ch.fine);
+                ch.dirty = true;
+            } else if (d > 1 && ch.fine) {
+                this.scene.remove(ch.fine);
+                ch.fine.geometry.dispose();
+                ch.fine = null;
+            }
+            if (d <= 2 && !ch.base) {
+                ch.base = this._makeVoxelMesh(ch, 2);
+                this.scene.add(ch.base);
+                ch.dirty = true;
+            } else if (d > 2 && ch.base) {
+                this.scene.remove(ch.base);
+                ch.base.geometry.dispose();
+                ch.base = null;
+            }
+            if (ch.fine) ch.fine.visible = d <= 1;
+            if (ch.base) ch.base.visible = d > 1;
+            ch.lod.visible = d > 2 && d <= 4;
         }
+        // staggered sand maintenance near the bike
         for (const ch of this.chunks) {
             if (Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz)) > 2) continue;
             ch.age += dt;
@@ -480,7 +510,8 @@ class Terrain {
                 }
             }
             if (ch.dirty) {
-                this._refreshVoxel(ch.full, ch);
+                if (ch.fine) this._refreshVoxel(ch.fine, ch);
+                if (ch.base) this._refreshVoxel(ch.base, ch);
                 this._refreshVoxel(ch.lod, ch);
                 ch.dirty = false;
             }

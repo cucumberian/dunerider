@@ -20,11 +20,12 @@ class Sky {
         // stars
         const sg = new THREE.BufferGeometry();
         const sp = new Float32Array(600 * 3);
+        const SR = 2400;
         for (let i = 0; i < 600; i++) {
             const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 0.95);
-            sp[i * 3] = Math.sin(p) * Math.cos(t) * 900;
-            sp[i * 3 + 1] = Math.cos(p) * 900;
-            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * 900;
+            sp[i * 3] = Math.sin(p) * Math.cos(t) * SR;
+            sp[i * 3 + 1] = Math.cos(p) * SR;
+            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * SR;
         }
         sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
         this.stars = new THREE.Points(sg, new THREE.PointsMaterial({
@@ -88,13 +89,13 @@ class Sky {
         tex.magFilter = tex.minFilter = THREE.NearestFilter;
 
         this.giantGroup = new THREE.Group();
-        this.giant = new THREE.Mesh(new THREE.SphereGeometry(95, 14, 10),
+        this.giant = new THREE.Mesh(new THREE.SphereGeometry(130, 14, 10),
             new THREE.MeshBasicMaterial({ map: tex, fog: false }));
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
         // rings: flat bands of vertex-colored quads
-        const NB = 8, SEG = 26, r0 = 120, r1 = 215;
+        const NB = 8, SEG = 26, r0 = 170, r1 = 305;
         const pos = [], col = [];
         const bandCol = [[0.85, 0.72, 0.5], [0.6, 0.45, 0.32], [0.75, 0.62, 0.45], [0.5, 0.4, 0.3]];
         for (let b = 0; b < NB; b++) {
@@ -173,14 +174,14 @@ class Sky {
     updateVisuals(camera) {
         const ang = this.time / 24 * Math.PI + 1.2;
         this.giantDir.set(Math.cos(ang) * 0.9, 0.3 + Math.sin(ang) * 0.42, -0.55).normalize();
-        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 800);
+        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 1600);
         const glow = 0.32 + 0.75 * this._sunI;
         this.giant.material.color.setScalar(glow);
         this.rings.material.color.setScalar(glow * 0.9);
         this.stars.position.copy(camera.position);
-        this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 820);
+        this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 2200);
         this.sunDisc.lookAt(camera.position);
-        this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -820);
+        this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -2200);
         this.moonDisc.lookAt(camera.position);
         const sunUp = this.sunDir.y > -0.05;
         const moonUp = this.sunDir.y < 0.05;
