@@ -1,6 +1,7 @@
 // Global tuning constants for the whole game.
 const CFG = {
     // world / terrain
+    PLANET_N: 1024,      // cube-face grid resolution (override with #n=384)
     TILE: 96,            // tile size in meters
     RES: 64,             // verts per tile side (RES+1 x RES+1 grid)
     VIEW_TILES: 4,       // radius in tiles around player -> (2*4+1)^2 = 81 tiles
@@ -19,7 +20,7 @@ const CFG = {
     SUS_C: 1800,
     ENGINE_ACC: 20.0,
     BRAKE_ACC: 18.0,
-    TOP_SPEED: 83,
+    TOP_SPEED: 83,       // engine cutoff, m/s (~300 km/h — the bike is meant to be fast)
     SAND_GRIP: 0.62,     // base traction on soft sand
     LAT_GRIP: 6.5,
     SAND_DRAG: 1.2,      // extra resistance from sinking into sand

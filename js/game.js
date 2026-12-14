@@ -11,6 +11,21 @@ class Game {
         this.camDist = 5.6;
         this.camHeight = 2.6;
         this.freeCam = { pos: new THREE.Vector3(), yaw: 0, pitch: -0.2 };
+        // free-look rig: hold V (or the right mouse button) and move the mouse
+        // to orbit the view around the bike without touching the controls
+        this.lookYaw = 0; this.lookPitch = 0; this._rmb = false;
+        this._lookTmp = new THREE.Vector3(); this._lookTmp2 = new THREE.Vector3();
+        this._lookAxis = new THREE.Vector3(); this._lookRel = new THREE.Vector3();
+        // free camera frame (relative to the planet surface, not world axes)
+        this._freeUp = new THREE.Vector3(); this._freeRef = new THREE.Vector3();
+        this._freeRight = new THREE.Vector3(); this._freeDir = new THREE.Vector3();
+        this._freeH = new THREE.Vector3();
+        // camera lock (tripod): hold Z to freeze the camera where it is and aim
+        // it with the mouse while the bike rides away
+        this._lockOn = false;
+        this._lockPos = new THREE.Vector3();
+        this._lockUp = new THREE.Vector3();
+        this._lookFwd = new THREE.Vector3();
         this._mp = new THREE.Vector3(); this._mh = new THREE.Vector3(); this._mr = new THREE.Vector3();
         this._mu = new THREE.Vector3(); this._md = new THREE.Vector3();
         this._mc = new THREE.Vector3(); this._m1 = new THREE.Vector3(); this._m2 = new THREE.Vector3();
@@ -26,7 +41,7 @@ class Game {
 
         this.sky = new Sky(this.scene);
         this.weather = new Weather(42);
-        this.terrain = new Planet(this.scene, 7);
+        this.terrain = new Planet(this.scene, 7, { N: CFG.PLANET_N });
         // world generation is batched so the page stays responsive
         this.terrain.generate(() => {
             this.sand = new SandFX(this.scene, this.terrain);
@@ -55,11 +70,20 @@ class Game {
     }
 
     _setCamMode(m) {
+        if (m === 3 && this.cameraMode !== 3) this._freePrev = this.cameraMode;
         this.cameraMode = m;
         if (m === 4) {
             this.freeCam.pos.copy(this.camera.position);
-            const e = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
-            this.freeCam.yaw = e.y; this.freeCam.pitch = e.x;
+            // express the current view in the local surface frame
+            const upR = this._freeUp.copy(this.freeCam.pos).normalize();
+            const dir = this.camera.getWorldDirection(this._freeDir);
+            const dp = THREE.MathUtils.clamp(dir.dot(upR), -1, 1);
+            this.freeCam.pitch = Math.asin(dp);
+            const hd = this._freeH.copy(dir).addScaledVector(upR, -dp);
+            const hdR = this.bike ? this.bike.fwdFlat(this._freeRef) : this._freeRef.copy(hd);
+            hdR.addScaledVector(upR, -hdR.dot(upR)).normalize();
+            const right = this._freeRight.crossVectors(hdR, upR).normalize();
+            this.freeCam.yaw = hd.lengthSq() > 1e-6 ? Math.atan2(hd.dot(right), hd.dot(hdR)) : 0;
             const c = document.getElementById('scene');
             if (c && c.requestPointerLock) c.requestPointerLock();
         } else if (document.exitPointerLock) {
@@ -72,11 +96,31 @@ class Game {
             this._locked = document.pointerLockElement === document.getElementById('scene');
         });
         document.addEventListener('mousemove', (e) => {
-            if (!this._locked || this.cameraMode !== 4) return;
-            this.freeCam.yaw -= e.movementX * 0.0022;
-            this.freeCam.pitch = THREE.MathUtils.clamp(
-                this.freeCam.pitch - e.movementY * 0.0022, -1.45, 1.45);
+            if (this.cameraMode === 3) {
+                if (!this._locked) return;
+                this.freeCam.yaw -= e.movementX * 0.0022;
+                this.freeCam.pitch = THREE.MathUtils.clamp(
+                    this.freeCam.pitch - e.movementY * 0.0022, -1.45, 1.45);
+                return;
+            }
+            // hold V or the right mouse button to look around
+            if (!(this.keys.look || this._rmb || this.keys.camLock)) return;
+            this.lookYaw -= e.movementX * 0.005;
+            this.lookPitch = THREE.MathUtils.clamp(this.lookPitch - e.movementY * 0.004, -0.55, 0.95);
         });
+        document.addEventListener('mousedown', (e) => {
+            if (e.button === 2) { this._rmb = true; e.preventDefault(); }
+        });
+        document.addEventListener('mouseup', (e) => { if (e.button === 2) this._rmb = false; });
+        document.addEventListener('contextmenu', (e) => {
+            if (this._rmb || this.cameraMode === 3) e.preventDefault();
+        });
+        document.addEventListener('wheel', (e) => {
+            // mouse wheel zooms the follow camera
+            if (this.cameraMode === 0 || this.cameraMode === 1) {
+                this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.012, 2.5, 30);
+            }
+        }, { passive: true });
     }
 
     _bindInput() {
@@ -86,13 +130,19 @@ class Game {
             KeyA: 'left', ArrowLeft: 'left',
             KeyD: 'right', ArrowRight: 'right',
             ShiftLeft: 'leanBack', ShiftRight: 'leanBack', Space: 'leanFwd', KeyR: 'reset',
-            Space: 'hop', Space: 'hop', KeyR: 'reset', KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
+            Space: 'hop', KeyR: 'reset', KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
+            KeyV: 'look', KeyX: 'freeCam', KeyZ: 'camLock',
         };
         window.addEventListener('keydown', (e) => {
             const k = map[e.code];
             if (k) { e.preventDefault(); this.keys[k] = true; }
             if (e.code === 'KeyR' && this.keys.reset) this._respawn();
-            if (e.code === 'KeyC' && this.keys.cam) this._setCamMode((this.cameraMode + 1) % 5);
+            // C cycles the three ride cameras: behind / further back / cinematic
+            if (e.code === 'KeyC' && this.keys.cam) this._setCamMode((this.cameraMode + 1) % 3);
+            // X toggles the observational free camera
+            if (e.code === 'KeyX' && this.keys.freeCam) {
+                this._setCamMode(this.cameraMode === 3 ? (this._freePrev || 0) : 3);
+            }
             if (e.code === 'KeyT') this.camDist = Math.max(3, this.camDist - 0.8);
             if (e.code === 'KeyY') this.camDist = Math.min(16, this.camDist + 0.8);
             if (e.code === 'KeyU') this.camHeight = Math.max(1.2, this.camHeight - 0.5);
@@ -107,7 +157,7 @@ class Game {
 
     _readInput() {
         const i = this.input, K = this.keys;
-        if (this.cameraMode === 4) {
+        if (this.cameraMode === 3) {
             // free camera: purely observational, does not touch the bike
             i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false;
             return;
@@ -171,22 +221,31 @@ class Game {
         const hd = b.fwdFlat(new THREE.Vector3());
         const up = b.up;
 
-        if (this.cameraMode === 4) {
-            // free fly camera
+        if (this.cameraMode === 3) {
+            // Free fly camera in a LOCAL frame: yaw is measured around the
+            // radial under the camera, pitch above that horizon, and "forward"
+            // starts as the rider's heading. With world axes the controls became
+            // nonsense as soon as you flew anywhere else on the sphere.
             const f = this.freeCam, K = this.keys;
-            const dir = new THREE.Vector3(
-                Math.cos(f.pitch) * Math.sin(f.yaw), Math.sin(f.pitch),
-                Math.cos(f.pitch) * Math.cos(f.yaw));
-            const upR = this.camera.up.copy(f.pos).normalize();
-            const right = new THREE.Vector3().crossVectors(dir, upR).normalize();
-            const spd = (K.throttle ? 42 : 14) * dt * (K.brake ? 2.4 : 1);
-            if (K.throttle) f.pos.addScaledVector(dir, spd);
-            if (K.brake) f.pos.addScaledVector(dir, -spd);
-            if (K.right) f.pos.addScaledVector(right, spd);
-            if (K.left) f.pos.addScaledVector(right, -spd);
-            if (K.camHigh) f.pos.addScaledVector(upR, spd);
-            if (K.camLow) f.pos.addScaledVector(upR, -spd);
+            const upR = this._freeUp.copy(f.pos).normalize();
+            const hdR = b.fwdFlat(this._freeRef);
+            hdR.addScaledVector(upR, -hdR.dot(upR));
+            if (hdR.lengthSq() < 1e-5) hdR.copy(this._freeRight.set(1, 0, 0)).addScaledVector(upR, -upR.x);
+            hdR.normalize();
+            const right = this._freeRight.crossVectors(hdR, upR).normalize();
+            const cp = Math.cos(f.pitch), sp = Math.sin(f.pitch);
+            const dir = this._freeDir.copy(hdR).multiplyScalar(cp * Math.cos(f.yaw))
+                .addScaledVector(right, cp * Math.sin(f.yaw))
+                .addScaledVector(upR, sp).normalize();
+            const spd2 = (K.throttle ? 42 : 14) * dt * (K.brake ? 2.4 : 1);
+            if (K.throttle) f.pos.addScaledVector(dir, spd2);
+            if (K.brake) f.pos.addScaledVector(dir, -spd2);
+            if (K.right) f.pos.addScaledVector(right, spd2);
+            if (K.left) f.pos.addScaledVector(right, -spd2);
+            if (K.camHigh) f.pos.addScaledVector(upR, spd2);
+            if (K.camLow) f.pos.addScaledVector(upR, -spd2);
             this.camera.position.copy(f.pos);
+            this.camera.up.copy(upR);
             look.copy(f.pos).addScaledVector(dir, 10);
             this.camera.lookAt(look);
             return;
@@ -212,8 +271,9 @@ class Game {
             this.camPos.lerp(want, 1 - Math.exp(-dt * 2.2));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 2.2));
         } else {
-            const dist = (this.cameraMode ? 9.5 : this.camDist) + spd * 0.015;
-            const height = (this.cameraMode ? 4.2 : this.camHeight) + b.airTime * 0.5;
+            // mode 0: close chase · mode 1: same rig, further out and higher
+            const dist = (this.cameraMode === 1 ? this.camDist + 5.5 : this.camDist) + spd * 0.015;
+            const height = (this.cameraMode === 1 ? this.camHeight + 2.0 : this.camHeight) + b.airTime * 0.5;
             want.copy(b.pos).addScaledVector(hd, -dist).addScaledVector(up, height);
             const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.2;
             if (want.length() < minR) want.setLength(minR);
@@ -221,14 +281,63 @@ class Game {
             look.copy(b.pos).addScaledVector(hd, 4).addScaledVector(up, 0.5);
             this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
         }
-        this.camera.position.copy(this.camPos);
+        // ---- free look ---------------------------------------------------
+        // Hold V (or the right mouse button) and move the mouse: the whole rig
+        // orbits the bike, so you can check the terrain, look at the giant or
+        // frame a jump without steering the bike. Release and it glides back.
+        // ---- camera lock: the rig freezes in place ----------------------
+        const lockHeld = !!this.keys.camLock;
+        if (lockHeld && !this._lockOn) {
+            this._lockOn = true;
+            this._lockPos.copy(this.camPos);
+            this._lockUp.copy(this.camPos).normalize();
+            this.lookYaw = 0; this.lookPitch = 0;
+        }
+        if (!lockHeld && this._lockOn) {
+            this._lockOn = false;
+            this.camPos.copy(this._lockPos);   // let the follow rig glide back
+        }
+        const held = !!(this.keys.look || this._rmb || lockHeld);
+        if (!held) {
+            const k = Math.exp(-dt * 3.2);
+            this.lookYaw *= k; this.lookPitch *= k;
+            if (Math.abs(this.lookYaw) < 1e-3) this.lookYaw = 0;
+            if (Math.abs(this.lookPitch) < 1e-3) this.lookPitch = 0;
+        }
+        const cp = this._lookTmp.copy(this.camPos);
+        const cl = this._lookTmp2.copy(this.camLook);
+        if (this._lockOn) {
+            // tripod: position fixed, the aim follows the bike + mouse offsets
+            cp.copy(this._lockPos).lerp(this._lockPos, 1);
+            const toB = this._lookRel.copy(b.pos).sub(cp);
+            const dist = Math.max(8, toB.length());
+            toB.normalize().applyAxisAngle(this._lockUp, this.lookYaw);
+            const rightAxL = this._lookAxis.crossVectors(this._lockUp, toB).normalize();
+            toB.applyAxisAngle(rightAxL, this.lookPitch);
+            cl.copy(cp).addScaledVector(toB, dist);
+        } else if (this.lookYaw !== 0 || this.lookPitch !== 0) {
+            const rel = this._lookRel.copy(cp).sub(b.pos);
+            const yawAxis = b.up;
+            cp.sub(b.pos).applyAxisAngle(yawAxis, this.lookYaw);
+            cl.sub(b.pos).applyAxisAngle(yawAxis, this.lookYaw);
+            // pitch axis: the rig's own right vector
+            const rightAx = this._lookAxis.crossVectors(yawAxis, cp).normalize();
+            cp.applyAxisAngle(rightAx, this.lookPitch);
+            cl.applyAxisAngle(rightAx, this.lookPitch);
+            cp.add(b.pos); cl.add(b.pos);
+            // never let the free look put the camera in the sand
+            const minR = this.terrain.radiusAtXYZ(cp.x, cp.y, cp.z) + 1.0;
+            if (cp.length() < minR) cp.setLength(minR);
+            void rel;
+        }
+        this.camera.position.copy(cp);
         if (sh > 0.001) {
             this.camera.position.addScaledVector(up, (Math.random() - 0.5) * sh);
         }
         // camera oriented by the radial from the planet's center of mass
         // (must be set BEFORE lookAt)
         this.camera.up.copy(this.camera.position).normalize();
-        this.camera.lookAt(this.camLook);
+        this.camera.lookAt(cl);
     }
 
     _landmarks() {
@@ -268,38 +377,86 @@ class Game {
         const cv = document.getElementById('mini');
         if (!cv) return;
         const ctx2 = cv.getContext('2d');
-        const S = 140, HS = 70;
+        const S = 140;
         if (!this._miniImg) this._miniImg = ctx2.createImageData(S, S);
-        const img = this._miniImg;
+        const img = this._miniImg, data = img.data;
         const t = this.terrain, b = this.bike;
-        const p = this._mp.copy(b.pos).normalize();
-        const hd = b.fwdFlat(this._mh);
-        const right = this._mr.crossVectors(p, hd).normalize();
-        const upm = this._mu.crossVectors(right, p).normalize();   // map up on the sphere
-        const span = 0.85;   // radians half-span shown
+        const sky = this.sky;
+        // ---- Mercator world map ------------------------------------------
+        // Square map of the WHOLE planet: longitude across, Mercator latitude
+        // up. The spin axis defines north, so the terminator and the night side
+        // are at their real place on the map instead of a local zoomed disc.
+        const spin = sky.spinAxis;
+        const e1 = this._mk1 || (this._mk1 = new THREE.Vector3());
+        const e2 = this._mk2 || (this._mk2 = new THREE.Vector3());
+        const ref = Math.abs(spin.y) < 0.9 ? this._mk3 || (this._mk3 = new THREE.Vector3(0, 1, 0))
+                                          : this._mk3 || (this._mk3 = new THREE.Vector3(1, 0, 0));
+        e1.crossVectors(ref, spin).normalize();
+        e2.crossVectors(spin, e1).normalize();
         const d = this._md;
-        const data = img.data;
+        const LATMAX = 85 * Math.PI / 180;
+        const myMax = Math.log(Math.tan(Math.PI / 4 + LATMAX / 2));
+        const sunDir = sky.sunDir;
         for (let py = 0; py < S; py++) {
-            const bb = (py / S * 2 - 1);
+            const v = (py / (S - 1)) * 2 - 1;          // -1 top .. +1 bottom
+            const my = -v * myMax;
+            const lat = 2 * Math.atan(Math.exp(my)) - Math.PI / 2;
+            const cl = Math.cos(lat), sl = Math.sin(lat);
             for (let px = 0; px < S; px++) {
-                const aa = -(px / S * 2 - 1);   // east on the right
-                d.copy(p).addScaledVector(right, aa * span).addScaledVector(upm, -bb * span).normalize();
-                const h = t.radiusAtXYZ(d.x, d.y, d.z) - t.R;
+                const lon = ((px / (S - 1)) * 2 - 1) * Math.PI;
+                const cs = Math.cos(lon), sn = Math.sin(lon);
+                d.set(spin.x * sl + (e1.x * cs + e2.x * sn) * cl,
+                      spin.y * sl + (e1.y * cs + e2.y * sn) * cl,
+                      spin.z * sl + (e1.z * cs + e2.z * sn) * cl).normalize();
                 const o = (py * S + px) * 4;
+                const h = t.radiusAtXYZ(d.x, d.y, d.z) - t.R;
                 let r = 214, gg = 164, bb2 = 96;
-                const salt = d.dot(t.dirSalt);
-                const bd = d.dot(t.dirBadland);
-                const mtn = d.dot(t.axisMount);
+                const salt = d.dot(t.dirSalt), bd = d.dot(t.dirBadland), mtn = d.dot(t.axisMount);
+                const dunes = Math.max(
+                    Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes1) - 0.45)) / 0.16, 2)),
+                    Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes2) + 0.3)) / 0.14, 2)));
                 if (salt > 0.965) { r = 235; gg = 226; bb2 = 205; }
-                else if (bd > 0.95) { const band = Math.floor(h / 16) % 2; r = band ? 158 : 199; gg = band ? 102 : 133; bb2 = band ? 77 : 97; }
+                else if (bd > 0.95) { const band = Math.floor(h / 14) % 2; r = band ? 158 : 199; gg = band ? 102 : 133; bb2 = band ? 77 : 97; }
                 else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
                 else if (h < 0) { r = 178; gg = 130; bb2 = 74; }
-                const shade = 0.75 + Math.min(0.5, h / 260);
-                data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade; data[o + 3] = 235;
+                else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
+                let shade = 0.78 + Math.min(0.45, h / 260);
+                // day/night, from the same sun as the world
+                const lit = d.dot(sunDir);
+                const dayF = THREE.MathUtils.smoothstep(lit, -0.10, 0.14);
+                shade *= 0.24 + 0.76 * dayF;
+                data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
+                data[o + 3] = 255;
+                if (Math.abs(lit) < 0.010) {           // terminator
+                    data[o] = 255; data[o + 1] = 208; data[o + 2] = 158;
+                }
             }
         }
         ctx2.putImageData(img, 0, 0);
-        // landmark markers (gnomonic-ish projection)
+        // ---- overlays ----------------------------------------------------
+        const px2 = [0, 0];
+        const toMap = (dir, out) => {
+            const la = Math.asin(THREE.MathUtils.clamp(dir.dot(spin), -1, 1));
+            if (Math.abs(la) > LATMAX) return false;
+            const lmy = Math.log(Math.tan(Math.PI / 4 + la / 2)) / myMax;  // -1..1
+            const lo = Math.atan2(dir.dot(e2), dir.dot(e1));
+            out[0] = (lo / Math.PI + 1) * 0.5 * (S - 1);
+            out[1] = (0.5 - lmy * 0.5) * (S - 1);
+            return true;
+        };
+        // canyon ring
+        ctx2.fillStyle = '#7a4a30';
+        const n = t.axisCanyon, th = Math.cos(t.canyonTheta);
+        for (let k = 0; k < 160; k++) {
+            const a = k / 160 * Math.PI * 2;
+            const cd = this._mc.copy(n).multiplyScalar(th)
+                .addScaledVector(this._m1.crossVectors(n, e1).normalize(), Math.sin(th) * Math.cos(a))
+                .addScaledVector(this._m2.crossVectors(n, this._m1).normalize(), Math.sin(th) * Math.sin(a))
+                .normalize();
+            if (!toMap(cd, px2)) continue;
+            ctx2.fillRect(px2[0] - 1, px2[1] - 1, 2, 2);
+        }
+        // landmarks
         const marks = [
             [t.dirBowl, '#e8d090', 'К'],
             [t.dirSalt, '#f0ece0', 'С'],
@@ -308,40 +465,38 @@ class Game {
         ];
         ctx2.font = 'bold 11px monospace';
         for (const [lm, colr, ch] of marks) {
-            const dp = lm.dot(p);
-            if (dp < 0.12) continue;
-            const ax = -lm.dot(right) / dp * (S / 2) / span;
-            const ay = -lm.dot(upm) / dp * (S / 2) / span;
-            if (Math.abs(ax) > S / 2 - 6 || Math.abs(ay) > S / 2 - 6) continue;
+            if (!toMap(lm, px2)) continue;
             ctx2.fillStyle = colr;
-            ctx2.fillRect(S / 2 + ax - 3, S / 2 + ay - 3, 6, 6);
+            ctx2.fillRect(px2[0] - 2, px2[1] - 2, 4, 4);
             ctx2.fillStyle = '#000';
-            ctx2.fillText(ch, S / 2 + ax + 4, S / 2 + ay + 5);
+            ctx2.fillText(ch, px2[0] + 3, px2[1] + 4);
         }
-        // canyon ring (dashes where visible)
-        ctx2.fillStyle = '#7a4a30';
-        const n = t.axisCanyon, th = Math.cos(t.canyonTheta);
-        for (let k = 0; k < 48; k++) {
-            const a = k / 48 * Math.PI * 2;
-            const cd = this._mc.copy(n).multiplyScalar(th)
-                .addScaledVector(this._m1.crossVectors(n, p).normalize(), Math.sin(th) * Math.cos(a))
-                .addScaledVector(this._m2.crossVectors(n, this._m1).normalize(), Math.sin(th) * Math.sin(a))
-                .normalize();
-            const dp = cd.dot(p);
-            if (dp < 0.2) continue;
-            const ax = -cd.dot(right) / dp * (S / 2) / span;
-            const ay = -cd.dot(upm) / dp * (S / 2) / span;
-            if (Math.abs(ax) > S / 2 || Math.abs(ay) > S / 2) continue;
-            ctx2.fillRect(S / 2 + ax - 1, S / 2 + ay - 1, 3, 3);
+        // bike marker, rotated by the heading relative to north
+        const p = this._mp.copy(b.pos).normalize();
+        if (toMap(p, px2)) {
+            const fwd = b.fwdFlat(this._mh);
+            const east = this._mr.crossVectors(spin, p).normalize();
+            const north = this._mu.crossVectors(p, east).normalize();
+            const ang = Math.atan2(fwd.dot(east), fwd.dot(north));
+            ctx2.save();
+            ctx2.translate(px2[0], px2[1]);
+            ctx2.rotate(ang);
+            ctx2.fillStyle = '#ff8030';
+            ctx2.beginPath();
+            ctx2.moveTo(0, -6);
+            ctx2.lineTo(-4, 4);
+            ctx2.lineTo(4, 4);
+            ctx2.closePath();
+            ctx2.fill();
+            ctx2.restore();
         }
-        // bike arrow at center (map is heading-up, so it always points up)
-        ctx2.fillStyle = '#ff8030';
-        ctx2.beginPath();
-        ctx2.moveTo(S / 2, S / 2 - 6);
-        ctx2.lineTo(S / 2 - 4, S / 2 + 4);
-        ctx2.lineTo(S / 2 + 4, S / 2 + 4);
-        ctx2.closePath();
-        ctx2.fill();
+        // sun direction marker in the map corner
+        if (toMap(sunDir, px2)) {
+            ctx2.fillStyle = '#ffe08a';
+            ctx2.beginPath();
+            ctx2.arc(px2[0], px2[1], 3, 0, Math.PI * 2);
+            ctx2.fill();
+        }
     }
 
     _updateHud() {
@@ -351,10 +506,19 @@ class Game {
         document.getElementById('wname').textContent = w.name();
         document.getElementById('windv').textContent = Math.round(w.windSpeed * 3.6) + ' км/ч';
         // wind arrow relative to camera heading
-        const windAng = Math.atan2(w.wind.x, w.wind.z);
-        const camAng = Math.atan2(
-            this.camLook.x - this.camera.position.x,
-            this.camLook.z - this.camera.position.z);
+        // wind arrow relative to the camera heading, measured in the local
+        // tangent plane (a world XZ angle is meaningless on a sphere)
+        const up = this._hudUp || (this._hudUp = new THREE.Vector3());
+        up.copy(this.bike.pos).normalize();
+        const camF = this._hudF || (this._hudF = new THREE.Vector3());
+        camF.copy(this.camLook).sub(this.camera.position).addScaledVector(up, -this.camLook.dot(up));
+        if (camF.lengthSq() < 1e-6) camF.copy(this.bike.heading);
+        camF.normalize();
+        const camR = this._hudR || (this._hudR = new THREE.Vector3());
+        camR.crossVectors(up, camF).normalize();
+        const wd = w.windLocal || w.wind;
+        const windAng = Math.atan2(wd.dot(camR), wd.dot(camF));
+        const camAng = 0;
         document.getElementById('arrow').style.transform =
             'rotate(' + Math.round((windAng - camAng) * 180 / Math.PI) + 'deg)';
         document.getElementById('odo').textContent = (this.odometer / 1000).toFixed(2) + ' км';
@@ -372,11 +536,15 @@ class Game {
             this._readInput();
             if (window._drive) { this.input.throttle = 1; this.input.steer = 0; this.input.lean = 0; }
             this.weather.update(dt);
-            this.sky.update(dt, this.weather);
+            this._sunUp = this._sunUp || new THREE.Vector3();
+            this._sunUp.copy(this.bike.pos).normalize();
+            // the wind is a tangent field on the sphere, sampled under the rider
+            this.weather.windAt(this._sunUp, this.weather.windLocal);
+            this.sky.update(dt, this.weather, this._sunUp);
             this.bike.update(dt, this.input, this.weather, this.sand);
             this.terrain.update(this.bike.pos, dt,
-                this.weather.wind, this.weather.strength());
-            this.sand.update(dt, this.weather.wind, this.camera, this.weather.stormFactor);
+                this.weather.windLocal, this.weather.strength());
+            this.sand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
             this.bike.setHeadlight(this.sky.nightFactor > 0.5);
             this._updateCamera(dt);

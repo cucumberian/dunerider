@@ -2,6 +2,9 @@
 window.addEventListener('load', () => {
     const loading = document.getElementById('loading');
     const start = document.getElementById('start');
+    // test hook: #n=384 builds a lighter planet
+    const nTok = location.hash.match(/n=(\d+)/);
+    if (nTok) CFG.PLANET_N = Math.max(96, Math.min(2048, parseInt(nTok[1], 10)));
     const game = new Game();
     game.init(() => {
         window._game = game;

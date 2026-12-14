@@ -58,10 +58,12 @@
     <div>🌬 <span id="arrowbox"><span id="arrow">⬆</span></span> <span id="windv">0 км/ч</span></div>
 </div>
 <canvas id="mini" width="140" height="140" style="position: fixed; left: 14px; bottom: 64px;
-    border-radius: 50%; border: 2px solid #402a10; box-shadow: 0 0 0 2px #000; z-index: 5;"></canvas>
+    border: 2px solid #402a10; box-shadow: 0 0 0 2px #000; z-index: 5; image-rendering: pixelated;"></canvas>
 <div class="hud" id="bottomright">
     WASD / стрелки — газ и руль · SHIFT/F — флипы<br>
-    ПРОБЕЛ — прыжок · R — старт · C — камеры (обзор/далеко/кино/за спицу/СВОБОДНАЯ: мышь+WASD, I/U — вверх/вниз)
+    ПРОБЕЛ — прыжок · R — старт · C — камера (за спиной / дальше / кино) · колесо — зум<br>
+    V или правая кнопка мыши — осмотреться · Z — зафиксировать камеру (мышь — наводи)<br>
+    X — свободная камера (мышь+WASD, I/U — вверх/вниз)
 </div>
 <div id="popup"></div>
 
@@ -72,7 +74,8 @@
     <div class="keys">
         W / ↑ — газ &nbsp;·&nbsp; S / ↓ — тормоз &nbsp;·&nbsp; A D — руль<br>
         SHIFT — наклон назад (вилли/бэкфлип) · ПРОБЕЛ — подскок, в воздухе — флип вперёд<br>
-        ПРОБЕЛ — подскок &nbsp;·&nbsp; R — вернуться к старту &nbsp;·&nbsp; C — камера<br>
+        ПРОБЕЛ — подскок &nbsp;·&nbsp; R — вернуться к старту &nbsp;·&nbsp; C — камера, колесо — зум<br>
+        V (или ПКМ) + мышь — осмотреться &nbsp;·&nbsp; Z — фиксация камеры &nbsp;·&nbsp; X — свободная камера<br>
         В горах на севере — каньон, в центре — пояс больших дюн,<br>
         на западе — кратер, у старта — whoops и трамплины
     </div>

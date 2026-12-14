@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>DUNE FREESTYLE — Арракис</title>
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    #scene { width: 100vw; height: 100vh; display: block;
+             image-rendering: pixelated; image-rendering: crisp-edges; }
+    .hud { position: fixed; font-family: 'Courier New', monospace; color: #ffe9c8;
+           text-shadow: 2px 2px 0 #000; pointer-events: none; z-index: 5; }
+    #topleft { top: 12px; left: 16px; }
+    #speedbox { font-size: 40px; font-weight: bold; }
+    #speedbox span { font-size: 16px; }
+    #gear { font-size: 15px; color: #ffd070; height: 20px; }
+    #topright { top: 12px; right: 16px; text-align: right; font-size: 20px; }
+    #topright small { font-size: 12px; opacity: 0.8; }
+    #odo { font-size: 13px; opacity: 0.85; }
+    #bottomleft { bottom: 12px; left: 170px; font-size: 14px; line-height: 1.5; }
+    #bottomright { bottom: 12px; right: 16px; font-size: 12px; opacity: 0.75; text-align: right; }
+    #arrowbox { display: inline-block; }
+    #arrow { display: inline-block; transition: transform 0.2s; }
+    #popup { position: fixed; top: 24%; left: 0; right: 0; text-align: center;
+             font-family: 'Courier New', monospace; font-size: 34px; font-weight: bold;
+             color: #ffe9a0; text-shadow: 3px 3px 0 #000; opacity: 0; z-index: 6;
+             pointer-events: none; }
+    #popup.show { opacity: 1; animation: pop 2.2s ease-out forwards; }
+    #popup.bad { color: #ff5040; }
+    @keyframes pop { 0% { transform: scale(0.6); opacity: 0; }
+                     12% { transform: scale(1.15); opacity: 1; }
+                     80% { transform: scale(1); opacity: 1; }
+                     100% { transform: scale(1); opacity: 0; } }
+    #loading, #start { position: fixed; inset: 0; display: flex; flex-direction: column;
+                       align-items: center; justify-content: center; z-index: 10;
+                       background: #120c06; color: #e8c890; text-align: center;
+                       font-family: 'Courier New', monospace; }
+    #start { display: none; cursor: pointer; }
+    #start h1 { font-size: 42px; letter-spacing: 4px; color: #ffb850;
+                text-shadow: 4px 4px 0 #401c00; margin: 0 0 8px; }
+    #start p { margin: 4px; font-size: 16px; }
+    #start .keys { margin-top: 18px; font-size: 14px; line-height: 1.7; opacity: 0.9; }
+    #start .go { margin-top: 24px; font-size: 20px; color: #ffd070; animation: blink 1.2s infinite; }
+    @keyframes blink { 50% { opacity: 0.25; } }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div class="hud" id="topleft">
+    <div id="speedbox"><span id="speed">0</span> <span>км/ч</span></div>
+    <div id="gear"></div>
+</div>
+<div class="hud" id="topright">
+    <div id="odo">0.00 км</div>
+</div>
+<div class="hud" id="bottomleft">
+    <div>⏱ <span id="clock">09:30</span> &nbsp; 🌵 <span id="wname">ЯСНО</span></div>
+    <div>🌬 <span id="arrowbox"><span id="arrow">⬆</span></span> <span id="windv">0 км/ч</span></div>
+</div>
+<canvas id="mini" width="140" height="140" style="position: fixed; left: 14px; bottom: 64px;
+    border-radius: 50%; border: 2px solid #402a10; box-shadow: 0 0 0 2px #000; z-index: 5;"></canvas>
+<div class="hud" id="bottomright">
+    WASD / стрелки — газ и руль · SHIFT/F — флипы<br>
+    ПРОБЕЛ — прыжок · R — старт · C — камеры (обзор/далеко/кино/за спицу/СВОБОДНАЯ: мышь+WASD, I/U — вверх/вниз)
+</div>
+<div id="popup"></div>
+
+<div id="loading"><h2>ГЕНЕРАЦИЯ ПУСТЫНИ...</h2><p>дюны · скалы · каньон · кратер</p><p id="genprog">0%</p></div>
+<div id="start">
+    <h1>DUNE FREESTYLE</h1>
+    <p>мотофристайл на песках Арракиса</p>
+    <div class="keys">
+        W / ↑ — газ &nbsp;·&nbsp; S / ↓ — тормоз &nbsp;·&nbsp; A D — руль<br>
+        SHIFT — наклон назад (вилли/бэкфлип) · ПРОБЕЛ — подскок, в воздухе — флип вперёд<br>
+        ПРОБЕЛ — подскок &nbsp;·&nbsp; R — вернуться к старту &nbsp;·&nbsp; C — камера<br>
+        В горах на севере — каньон, в центре — пояс больших дюн,<br>
+        на западе — кратер, у старта — whoops и трамплины
+    </div>
+    <div class="go">— НАЖМИ, ЧТОБЫ ЕХАТЬ —</div>
+</div>
+
+<script src="../lib/three.min.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/noise.js"></script>
+<script src="../js/planet.js"></script>
+<script src="../js/sky.js"></script>
+<script src="../js/weather.js"></script>
+<script src="../js/sand.js"></script>
+<script src="../js/bike.js"></script>
+<script src="../js/game.js"></script>
+<script src="../js/main.js"></script>
+
+<script>
+window.addEventListener('load', () => {
+  let t0 = setTimeout(function wait() {
+    const g = window._game;
+    if (!g) { t0 = setTimeout(wait, 300); return; }
+    const P = new URLSearchParams(location.search);
+    const OU = g.terrain.update.bind(g.terrain);
+    g.terrain.update = (pos, dt, w, s) => { OU(pos, dt, w, s); for (let i = 0; i < 30; i++) OU(pos, dt, w, s); };
+    setTimeout(() => {
+      const at = P.get('at') || 'spawn';
+      if (at !== 'spawn') {
+        const T = g.terrain;
+        let duneDir = T.axisDunes1;
+        if (T.barchans && T.barchans.length) {
+          const sp = g.sky.spinAxis;
+          duneDir = T.barchans.slice().sort((a, b) => Math.abs(a.p.dot(sp)) - Math.abs(b.p.dot(sp)))[0].p;
+        }
+        const base = { dunes: duneDir,
+                       dunes2: T.axisDunes2, mount: T.axisMount,
+                       salt: T.dirSalt, badland: T.dirBadland, bowl: T.dirBowl }[at] || T.spawnDir;
+        let dir = base.clone();
+        if (at === 'mount') dir = base.clone().addScaledVector(new THREE.Vector3(1,0,0).cross(base).normalize(), 0.30).normalize();
+        const hd = new THREE.Vector3(1,0,0).cross(dir).normalize();
+        g.bike.place(dir, hd);
+        for (let i = 0; i < 40; i++) g.terrain.update(g.bike.pos, 1/60, g.weather.wind, 1);
+      }
+      // local solar time: 10:30 is morning everywhere on the day side
+      g.sky.time = 10.5;
+      g._setCamMode(4);
+      const up = g.bike.pos.clone().normalize();
+      const t1 = new THREE.Vector3(1,0,0).cross(up).normalize();
+      const t2 = new THREE.Vector3().crossVectors(up, t1);
+      const mode = P.get('m') || 'high';
+      let dir;
+      if (mode === 'high') {
+        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, +(P.get('h')||60)).addScaledVector(t1, +(P.get('o')||0));
+        dir = new THREE.Vector3().copy(up).multiplyScalar(-0.62).addScaledVector(t1, 0.78).normalize();
+      } else if (mode === 'low') {
+        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, 5).addScaledVector(t2, -26);
+        dir = t2.clone().multiplyScalar(0.9).addScaledVector(up, -0.12).normalize();
+      } else if (mode === 'near') {
+        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, 2.2).addScaledVector(t1, 9);
+        dir = t1.clone().multiplyScalar(-1).addScaledVector(up, -0.18).normalize();
+      } else if (mode === 'ride') {
+        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, 2.6).addScaledVector(t2, -7);
+        dir = t2.clone().multiplyScalar(0.85).addScaledVector(up, -0.2).normalize();
+      }
+      g.freeCam.yaw = Math.atan2(dir.x, dir.z);
+      g.freeCam.pitch = Math.asin(dir.y);
+      document.title = 'CAM chunks=' + g.terrain.chunks.size + ' q=' + g.terrain.buildQueue.length;
+    }, 3000);
+  }, 100);
+});
+</script>
+</body>
+</html>

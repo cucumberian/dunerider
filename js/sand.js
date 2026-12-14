@@ -26,20 +26,40 @@ class SandFX {
         this.life[i] = life;
     }
 
-    // sand kicked up by a wheel; n scales with slip/speed
-    wheel(x, y, z, vx, vz, n, up = 3.2) {
-        for (let k = 0; k < n; k++) {
+    // Sand kicked up by a wheel. The spray is built in the CONTACT-PATCH frame:
+    //  n          — surface normal at the contact point (the local "up")
+    //  vx,vy,vz   — TANGENTIAL wheel velocity at the contact
+    //  n, kick, back — particle count, normal kick speed, how hard the spray is
+    //                  thrown opposite the tyre travel
+    // t/b are a tangent basis of that patch, so the scatter stays on the surface
+    // everywhere on the planet instead of always using world X/Z and world +Y.
+    wheel(x, y, z, vx, vy, vz, nx, ny, nz, count, kick = 3.2, back = 0.3) {
+        // tangent basis of the contact patch
+        let tx = -nz, ty = 0, tz = nx;
+        if (Math.abs(nx) + Math.abs(nz) < 0.2) { tx = 0; ty = nz; tz = -ny; }
+        const tl = Math.hypot(tx, ty, tz) || 1;
+        tx /= tl; ty /= tl; tz /= tl;
+        const bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx;
+        for (let k = 0; k < count; k++) {
             const a = Math.random() * Math.PI * 2, sp = Math.random() * 2.4;
+            const ca = Math.cos(a) * sp, sa = Math.sin(a) * sp;
+            const upv = kick * (0.4 + Math.random() * 0.9);
+            const sc = 0.35 + Math.random() * 0.25;
             this.spawn(
-                x + (Math.random() - 0.5) * 0.4, y + 0.1, z + (Math.random() - 0.5) * 0.4,
-                vx * 0.35 + Math.cos(a) * sp, up * (0.4 + Math.random() * 0.9), vz * 0.35 + Math.sin(a) * sp,
-                0.6 + Math.random() * 0.8
+                x + (tx * ca + bx * sa) * 0.06,
+                y + (ty * ca + by * sa) * 0.06,
+                z + (tz * ca + bz * sa) * 0.06,
+                tx * ca + bx * sa - vx * back + nx * upv,
+                ty * ca + by * sa - vy * back + ny * upv,
+                tz * ca + bz * sa - vz * back + nz * upv,
+                0.6 + Math.random() * 0.8 * sc
             );
         }
     }
 
     update(dt, wind, camera, storm) {
-        // ambient dust carried by the wind near the camera
+        // ambient dust carried by the wind near the camera (the incoming wind is
+        // the local tangent wind, so the dust always blows along the ground)
         this.dustTimer -= dt;
         const rate = 0.02 + storm * 0.16;
         if (this.dustTimer <= 0) {

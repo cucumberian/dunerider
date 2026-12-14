@@ -72,6 +72,37 @@ class Planet {
         }
         this.kickerA = this.spawnDir.clone().applyAxisAngle(t1, -0.075).normalize();
         this.kickerB = this.spawnDir.clone().applyAxisAngle(t1, 0.075).normalize();
+        // ---- barchans (crescent dunes) ----------------------------------
+        // Prevailing wind of the dune seas: tangent to the first belt. Every
+        // barchan shares it, which is what makes a dune field look like a dune
+        // field instead of a pile of random bumps.
+        this.duneWind = new THREE.Vector3(1, 0, 0).cross(this.axisDunes1).normalize();
+        this.duneSide = new THREE.Vector3().crossVectors(this.axisDunes1, this.duneWind).normalize();
+        this.barchans = [];
+        const nb = new Noise(90210);
+        for (let i = 0; i < 26; i++) {
+            // scatter inside the two dune belts only
+            const inFirst = i % 2 === 0;
+            const beltAxis = inFirst ? this.axisDunes1 : this.axisDunes2;
+            const target = inFirst ? 0.45 : -0.3;
+            const spread = inFirst ? 0.15 : 0.13;
+            let dir = null;
+            for (let k = 0; k < 12 && !dir; k++) {
+                const c = new THREE.Vector3(nb._hash(i, k * 3 + 1) * 2 - 1,
+                                            nb._hash(i, k * 3 + 2) * 2 - 1,
+                                            nb._hash(i, k * 3 + 3) * 2 - 1).normalize();
+                if (Math.abs(c.dot(beltAxis) - target) < spread) dir = c;
+            }
+            if (!dir) continue;
+            if (dir.dot(this.spawnDir) > 0.985) continue;   // keep the spawn pan clear
+            const S = 34 + nb._hash(i, 71) * 62;            // 34..96 m half-size
+            const A = 7 + nb._hash(i, 72) * 22;             // 7..29 m tall
+            this.barchans.push({
+                p: dir, S, A, cosR: Math.cos((3.1 * S) / this.R),
+                u0: dir.dot(this.duneWind) * this.R,
+                v0: dir.dot(this.duneSide) * this.R,
+            });
+        }
     }
 
     // ---------- sampling ----------
@@ -160,6 +191,27 @@ class Planet {
         const belt2 = Math.exp(-Math.pow((Math.abs(d2 + 0.3)) / 0.14, 2));
         const ridge = Math.pow(N.fbm3(p.x * 11 + 4, p.y * 11, p.z * 11 - 2, 3), 2.0);
         h += (belt1 * 40 + belt2 * 24) * ridge;
+        // barchans: asymmetric crescent dunes (gentle windward side, steep lee
+        // face, horns trailing downwind). Sampled only inside the dune belts.
+        if (this.barchans && belt1 + belt2 > 0.25) {
+            const R = this.R;
+            const uW = p.dot(this.duneWind) * R;
+            const vW = (p.x * this.duneSide.x + p.y * this.duneSide.y + p.z * this.duneSide.z) * R;
+            for (let i = 0; i < this.barchans.length; i++) {
+                const b = this.barchans[i];
+                const dp = p.x * b.p.x + p.y * b.p.y + p.z * b.p.z;
+                if (dp < b.cosR) continue;
+                const S = b.S;
+                // local coordinates relative to the barchan centre, in metres
+                const u = uW - b.u0, v = vW - b.v0;
+                const across = v / (1.05 * S);
+                const sig = u < 0 ? 1.9 * S : 0.5 * S;      // windward vs lee
+                const body = Math.exp(-(u * u) / (sig * sig) - across * across);
+                const horn = 0.5 * Math.exp(-Math.pow((Math.abs(v) - 1.15 * S) / (0.45 * S), 2)
+                                            - Math.pow((u - 0.35 * S) / (1.1 * S), 2));
+                h += b.A * (body + horn);
+            }
+        }
         // mountain cap
         const m = THREE.MathUtils.smoothstep(p.dot(this.axisMount), 0.5, 0.85);
         if (m > 0) {
@@ -173,7 +225,11 @@ class Planet {
             if (ang < 0.05) {
                 const f = Math.exp(-Math.pow(ang / 0.022, 2));
                 h -= 95 * f;
-                if (h < 2) h = 2 + (2 - h) * 0.2;
+                // cap the cut depth: keep it MONOTONE. The old `2 + (2 - h)*0.2`
+                // flipped sign on deep cuts, so the canyon floor became a +15 m
+                // ridge — an invisible wall in the middle of the canyon that no
+                // rider could see or climb.
+                if (h < 2) h = 2 - (2 - h) * 0.2;
             }
         }
         // craters
@@ -192,11 +248,16 @@ class Planet {
             const f = 1 - this._saltT * this._saltT;
             h = h * (1 - f * 0.92) + 1.2 * f * 0.92;
         }
-        // badlands: stepped mesa terraces
+        // badlands: stepped mesa terraces. Terracing has to stay CONTINUOUS:
+        // Math.round() on the height dropped a full 16 m wall wherever the
+        // blend weight was non-zero (a cliff you cannot see coming). A soft
+        // sawtooth keeps the plateaus but makes every riser a steep slope.
         const dbd = Math.acos(THREE.MathUtils.clamp(p.dot(this.dirBadland), -1, 1)) / 0.3;
         if (dbd < 1) {
             const f = 1 - dbd * dbd;
-            const terr = Math.round(h / 16) * 16;
+            const step = 14;
+            const q = h / step, fl = Math.floor(q), fr = q - fl;
+            const terr = (fl + THREE.MathUtils.smoothstep(fr, 0.45, 0.95)) * step;
             h = h * (1 - f * 0.7) + terr * f * 0.7;
         }
         // spawn pan
@@ -219,35 +280,44 @@ class Planet {
     }
 
     _finalizeWorld() {
-        // a few boulder bumps near interesting places
+        // ---- stone inclusions ---------------------------------------------
+        // Two populations, both scattered over the whole planet (not only next
+        // to the landmarks): boulders that really deform the sand under them,
+        // and small stones that just sit on the surface. A dune sea is never
+        // clean sand, and the small stuff is what gives the ground scale.
         const nz = new Noise(4242);
         this.rockSpots = [];
-        for (let i = 0; i < 160; i++) {
+        const addRock = (i, big) => {
             const dir = new THREE.Vector3(nz._hash(i, 21) * 2 - 1, nz._hash(i, 22) * 2 - 1,
                                           nz._hash(i, 23) * 2 - 1).normalize();
             const dsp = Math.acos(THREE.MathUtils.clamp(dir.dot(this.spawnDir), -1, 1));
-            if (dsp < 0.12) continue;
+            if (dsp < (big ? 0.06 : 0.025)) return;             // keep the spawn pan rideable
+            const size = big ? 1.6 + Math.pow(nz._hash(i, 24), 2.2) * 11
+                             : 0.12 + Math.pow(nz._hash(i, 24), 3) * 0.85;
             const r = this._rawRadius(dir);
-            const size = 2.5 + nz._hash(i, 24) * 6;
-            // stamp a bump into the heights around the rock
-            const f = this._faceOf(dir);
-            const [fu, fv] = this._faceUV(dir, f);
-            const cx = (fu * 0.5 + 0.5) * (this.N - 1), cy = (fv * 0.5 + 0.5) * (this.N - 1);
-            const rad = size * 1.3 / (this.R * (Math.PI / 2) / this.N) * 0.5; // in cells (approx)
-            const H = this.heights[f];
-            const i0 = Math.max(0, Math.floor(cx - rad)), i1 = Math.min(this.N - 1, Math.ceil(cx + rad));
-            const j0 = Math.max(0, Math.floor(cy - rad)), j1 = Math.min(this.N - 1, Math.ceil(cy + rad));
-            for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) {
-                const dcell = this._cellDir(f, ii, j, this._tc);
-                const ang = Math.acos(THREE.MathUtils.clamp(dcell.dot(dir), -1, 1)) * this.R;
-                if (ang < size * 1.3) {
-                    const w = Math.cos((ang / (size * 1.3)) * Math.PI * 0.5);
-                    const k = j * this.N + ii;
-                    H[k] = Math.max(H[k], r - this.R - 0.4 + size * 0.75 * Math.pow(w, 1.5));
+            if (big) {
+                // stamp a bump into the heights around the rock
+                const f = this._faceOf(dir);
+                const [fu, fv] = this._faceUV(dir, f);
+                const cx = (fu * 0.5 + 0.5) * (this.N - 1), cy = (fv * 0.5 + 0.5) * (this.N - 1);
+                const rad = size * 1.3 / (this.R * (Math.PI / 2) / this.N) * 0.5;
+                const H = this.heights[f];
+                const i0 = Math.max(0, Math.floor(cx - rad)), i1 = Math.min(this.N - 1, Math.ceil(cx + rad));
+                const j0 = Math.max(0, Math.floor(cy - rad)), j1 = Math.min(this.N - 1, Math.ceil(cy + rad));
+                for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) {
+                    const dcell = this._cellDir(f, ii, j, this._tc);
+                    const ang = Math.acos(THREE.MathUtils.clamp(dcell.dot(dir), -1, 1)) * this.R;
+                    if (ang < size * 1.3) {
+                        const w = Math.cos((ang / (size * 1.3)) * Math.PI * 0.5);
+                        const k = j * this.N + ii;
+                        H[k] = Math.max(H[k], r - this.R - 0.4 + size * 0.75 * Math.pow(w, 1.5));
+                    }
                 }
             }
-            this.rockSpots.push({ dir: dir.clone(), r, size });
-        }
+            this.rockSpots.push({ dir: dir.clone(), r, size, big });
+        };
+        for (let i = 0; i < 320; i++) addRock(i, true);
+        for (let i = 1000; i < 2100; i++) addRock(i, false);
         this._buildRocks();
     }
 
@@ -256,7 +326,7 @@ class Planet {
         const parts = [];
         let totalV = 0;
         for (const s of this.rockSpots) {
-            const g = new THREE.IcosahedronGeometry(s.size, 1);
+            const g = new THREE.IcosahedronGeometry(s.size, s.big ? 1 : 0);
             const p = g.attributes.position;
             for (let i = 0; i < p.count; i++) {
                 const f = 0.75 + N.n2(p.getX(i) * 2 + s.r, p.getZ(i) * 2 + s.size) * 0.5;
@@ -277,13 +347,18 @@ class Planet {
             m4.makeBasis(t1, up, this._t2.copy(up).cross(t1).normalize());
             m4.setPosition(t1.clone().multiplyScalar(0).addScaledVector(up, s.r + s.size * 0.1));
             nm3.getNormalMatrix(m4);
-            const shade = 0.75 + N._hash(s.r * 3, s.size * 5) * 0.45;
+            // stone colour: darker basalt for the pebbles, dusty sandstone for
+            // the boulders — a dune field always has both
+            const shade = 0.7 + N._hash(s.r * 3, s.size * 5) * 0.5;
+            const warm = s.big ? 1 : 0.82;
             for (let i = 0; i < p.count; i++) {
                 v.fromBufferAttribute(p, i).applyMatrix4(m4);
                 pos[vo * 3] = v.x; pos[vo * 3 + 1] = v.y; pos[vo * 3 + 2] = v.z;
                 v.fromBufferAttribute(n, i).applyMatrix3(nm3).normalize();
                 nor[vo * 3] = v.x; nor[vo * 3 + 1] = v.y; nor[vo * 3 + 2] = v.z;
-                col[vo * 3] = 0.55 * shade; col[vo * 3 + 1] = 0.47 * shade; col[vo * 3 + 2] = 0.42 * shade;
+                col[vo * 3] = 0.55 * shade * warm;
+                col[vo * 3 + 1] = 0.47 * shade * warm;
+                col[vo * 3 + 2] = 0.42 * shade * warm;
                 vo++;
             }
             if (g.index) {
@@ -371,11 +446,39 @@ class Planet {
 
     _ps1ify(mat) {
         mat.onBeforeCompile = (sh) => {
+            sh.uniforms.uRipWind = { value: this.duneWind ? this.duneWind.clone() : new THREE.Vector3(1, 0, 0) };
             sh.vertexShader = sh.vertexShader.replace('void main() {',
-                'uniform vec2 uSnapRes;\n                 void main() {'
+                'uniform vec2 uSnapRes;\n varying vec3 vWPos;\n void main() {'
             ).replace('#include <project_vertex>',
                 '#include <project_vertex>\n                 vec2 snap = ' + CFG.SNAP +
                 ' * uSnapRes;\n                 gl_Position.xy = floor(gl_Position.xy / snap) * snap;'
+            ).replace('#include <worldpos_vertex>',
+                '#include <worldpos_vertex>\n                 vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+            );
+            // ---- sand ripple shading ------------------------------------
+            // Ripples are 10-40 cm features: no vertex grid can carry them, so
+            // they are added as a normal perturbation in the fragment shader.
+            // Two octaves of ridges perpendicular to the prevailing wind, faded
+            // out with distance so they never alias at the horizon.
+            sh.fragmentShader = sh.fragmentShader.replace('void main() {',
+                'varying vec3 vWPos;\n uniform vec3 uRipWind;\n void main() {'
+            ).replace('#include <normal_fragment_begin>',
+                `#include <normal_fragment_begin>
+                 {
+                     vec3 wn = normalize(vWPos);
+                     vec3 wd = uRipWind - wn * dot(uRipWind, wn);
+                     float wl = length(wd);
+                     if (wl > 0.001) {
+                         wd /= wl;
+                         vec3 ridge = cross(wn, wd);          // ridge line
+                         float ph = dot(wn, uRipWind) * 2600.0;
+                         float fade = 1.0 - smoothstep(24.0, 130.0, length(vViewPosition));
+                         float r1 = cos(ph * 1.35 + sin(ph * 0.21) * 1.6);
+                         float r2 = cos(ph * 3.10 + 1.9);
+                         normal = normalize(normal - wd * fade * (r1 * 0.30 + r2 * 0.12)
+                                            - ridge * fade * r2 * 0.05);
+                     }
+                 }`
             );
             sh.uniforms.uSnapRes = { value: new THREE.Vector2(320, 240) };
             mat.userData.shader = sh;
@@ -448,46 +551,64 @@ class Planet {
                 }
             }
         }
+        // --- continuous surface -------------------------------------------
+        // Corner radii, NOT one flat plate per column: every grid corner is
+        // shared by the 4 cells around it, so the mesh is a continuous
+        // heightfield that matches the field the bike physics samples. The old
+        // per-column plates (radius rounded to the voxel size) turned gentle
+        // dunes into terraces, and the riser walls between them were the dark
+        // "stripes" that covered the whole planet.
         const rad = new Float32Array(W * W);
         for (let k = 0; k < W * W; k++) {
-            rad[k] = Math.round(this._rawRadiusDir(dX[k], dY[k], dZ[k]) / vs) * vs;
+            rad[k] = this._rawRadiusDir(dX[k], dY[k], dZ[k]);
+        }
+        const cPos = new Float32Array(W * W * 3);
+        for (let k = 0; k < W * W; k++) {
+            const r = rad[k];
+            cPos[k * 3] = dX[k] * r; cPos[k * 3 + 1] = dY[k] * r; cPos[k * 3 + 2] = dZ[k] * r;
+        }
+        // smooth corner normals from central differences (Gouraud-lit dunes;
+        // with radial normals every slope was lit identically = flat looking)
+        const cNor = new Float32Array(W * W * 3);
+        for (let j = 0; j < W; j++) {
+            const j0 = j > 0 ? j - 1 : j, j1 = j < W - 1 ? j + 1 : j;
+            for (let i = 0; i < W; i++) {
+                const i0 = i > 0 ? i - 1 : i, i1 = i < W - 1 ? i + 1 : i;
+                const k = j * W + i;
+                const a0 = (j * W + i0) * 3, a1 = (j * W + i1) * 3;
+                const b0 = (j0 * W + i) * 3, b1 = (j1 * W + i) * 3;
+                const tux = cPos[a1] - cPos[a0], tuy = cPos[a1 + 1] - cPos[a0 + 1], tuz = cPos[a1 + 2] - cPos[a0 + 2];
+                const tvx = cPos[b1] - cPos[b0], tvy = cPos[b1 + 1] - cPos[b0 + 1], tvz = cPos[b1 + 2] - cPos[b0 + 2];
+                let nx = tuy * tvz - tuz * tvy, ny = tuz * tvx - tux * tvz, nz = tux * tvy - tuy * tvx;
+                const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+                nx /= nl; ny /= nl; nz /= nl;
+                if (nx * dX[k] + ny * dY[k] + nz * dZ[k] < 0) { nx = -nx; ny = -ny; nz = -nz; }
+                cNor[k * 3] = nx; cNor[k * 3 + 1] = ny; cNor[k * 3 + 2] = nz;
+            }
         }
         const N2 = this.noise;
-        const saltCos = this.dirSalt.x * 0 + Math.cos(0.26);   // threshold
+        const saltCos = Math.cos(0.26);                        // threshold
         const saltX = this.dirSalt.x, saltY = this.dirSalt.y, saltZ = this.dirSalt.z;
         const bdX = this.dirBadland.x, bdY = this.dirBadland.y, bdZ = this.dirBadland.z;
-        let q = 0;
-        // emit one quad as 6 scalar verts; winding corrected against refN
-        const emit = (ax1, ay1, az1, ax2, ay2, az2, ax3, ay3, az3, ax4, ay4, az4,
-                      nx, ny, nz, cr, cg, cb, wf, u1, v1, u2, v2) => {
-            if (q >= maxQ) return;
-            // winding: cross(B-A, D-C) vs refN computed inline
-            const e1x = ax2 - ax1, e1y = ay2 - ay1, e1z = az2 - az1;
-            const e2x = ax3 - ax1, e2y = ay3 - ay1, e2z = az3 - az1;
-            const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
-            const flip = cx * nx + cy * ny + cz * nz < 0;
-            const o0 = q * 18, ou0 = q * 12;
-            // corner order A B C D -> triangles (A,B,C),(C,B,D); if flipped use (A,C,B),(C,D,B)
-            const X = [ax1, ax2, ax3, ax4], Y = [ay1, ay2, ay3, ay4], Z = [az1, az2, az3, az4];
-            const UU = [u1, u2, u1, u2], VV = [v1, v1, v2, v2];
-            const ord = flip ? [0, 2, 1, 2, 3, 1] : [0, 1, 2, 2, 1, 3];
-            const cc = wf ? wcol : ccol;
-            for (let k = 0; k < 6; k++) {
-                const s = ord[k];
-                const o = o0 + k * 3, ou = ou0 + k * 2;
-                pos[o] = X[s]; pos[o + 1] = Y[s]; pos[o + 2] = Z[s];
-                nor[o] = nx; nor[o + 1] = ny; nor[o + 2] = nz;
-                col[o] = cc[0]; col[o + 1] = cc[1]; col[o + 2] = cc[2];
-                uv[ou] = UU[s]; uv[ou + 1] = VV[s];
-            }
-            q++;
+        const texScale = 1 / 8;                                // sand grain repeat
+        const cellArc = stU * this.R;
+        let vOut = 0;                                          // vertex counter
+        // 2 triangles per cell: A B C / C B D (order picked so the face
+        // points away from the planet center)
+        const put = (k, cr, cg, cb) => {
+            const o = vOut * 3, ou = vOut * 2;
+            pos[o] = cPos[k * 3]; pos[o + 1] = cPos[k * 3 + 1]; pos[o + 2] = cPos[k * 3 + 2];
+            nor[o] = cNor[k * 3]; nor[o + 1] = cNor[k * 3 + 1]; nor[o + 2] = cNor[k * 3 + 2];
+            col[o] = cr; col[o + 1] = cg; col[o + 2] = cb;
+            uv[ou] = (k % W) * cellArc * texScale; uv[ou + 1] = ((k / W) | 0) * cellArc * texScale;
+            vOut++;
         };
-        let ccol = [0, 0, 0], wcol = [0, 0, 0];
+        const tri = [0, 0, 0, 0, 0, 0];
         for (let j = 0; j < cols; j++) {
             for (let i = 0; i < cols; i++) {
                 const cI = (j + 1) * W + (i + 1);
-                const rT = rad[cI];
-                const hR = rT - this.R;
+                const kA = cI, kB = cI + 1, kC = cI + W, kD = cI + W + 1;
+                const hR = (rad[kA] + rad[kB] + rad[kC] + rad[kD]) * 0.25 - this.R;
                 const sl = Math.max(Math.abs(rad[cI + 1] - rad[cI - 1]),
                                     Math.abs(rad[cI + W] - rad[cI - W])) / (2 * stU * this.R);
                 const rocky = Math.min(1, Math.max(0, sl * 1.5 - 0.3 + Math.max(0, hR - 130) * 0.004));
@@ -503,41 +624,26 @@ class Planet {
                     cg = (band ? 0.4 : 0.52) * shade;
                     cb = (band ? 0.3 : 0.38) * shade;
                 }
-                ccol[0] = cr; ccol[1] = cg; ccol[2] = cb;
-                wcol[0] = cr * 0.62; wcol[1] = cg * 0.62; wcol[2] = cb * 0.62;
-                const nx = dsX, ny = dsY, nz = dsZ;
-                // corner positions (halo dirs scaled to rT)
-                const at = (ii, jj) => {
-                    const k2 = jj * W + ii;
-                    const s = rT;
-                    return [dX[k2] * s, dY[k2] * s, dZ[k2] * s];
-                };
-                const A = at(i, j), B = at(i + 1, j), C = at(i, j + 1), D = at(i + 1, j + 1);
-                const uA = u0 + i * stU * 2, vA = v0 + j * stV * 2;
-                const uB = u0 + (i + 1) * stU * 2, vB = v0 + (j + 1) * stV * 2;
-                emit(A[0], A[1], A[2], B[0], B[1], B[2], C[0], C[1], C[2], D[0], D[1], D[2],
-                     nx, ny, nz, cr, cg, cb, false, uA, vA, uB, vB);
-                // walls to lower neighbours
-                const wall = (rN, P, Q, wn) => {
-                    if (rN >= rT - 0.01) return;
-                    const s = rN / rT;
-                    emit(P[0], P[1], P[2], Q[0], Q[1], Q[2],
-                         P[0] * s, P[1] * s, P[2] * s, Q[0] * s, Q[1] * s, Q[2] * s,
-                         wn[0], wn[1], wn[2], cr, cg, cb, true, uA, vA, uB, vB);
-                };
-                const wnU = [(dX[cI + 1] + nx) / 2 * 1, 0, 0];
-                void wnU;
-                const wU = this._normMid(dX[cI + 1] + nx, dY[cI + 1] + ny, dZ[cI + 1] + nz);
-                const wL = this._normMid(dX[cI - 1] + nx, dY[cI - 1] + ny, dZ[cI - 1] + nz);
-                const wV = this._normMid(dX[cI + W] + nx, dY[cI + W] + ny, dZ[cI + W] + nz);
-                const wD = this._normMid(dX[cI - W] + nx, dY[cI - W] + ny, dZ[cI - W] + nz);
-                wall(rad[cI + 1], B, D, wU);
-                wall(rad[cI - 1], A, C, wL);
-                wall(rad[cI + W], C, D, wV);
-                wall(rad[cI - W], A, B, wD);
+                // winding from the corner cross product vs the outward radius
+                const e1x = cPos[kB * 3] - cPos[kA * 3], e1y = cPos[kB * 3 + 1] - cPos[kA * 3 + 1],
+                      e1z = cPos[kB * 3 + 2] - cPos[kA * 3 + 2];
+                const e2x = cPos[kC * 3] - cPos[kA * 3], e2y = cPos[kC * 3 + 1] - cPos[kA * 3 + 1],
+                      e2z = cPos[kC * 3 + 2] - cPos[kA * 3 + 2];
+                const fx = e1y * e2z - e1z * e2y, fy = e1z * e2x - e1x * e2z, fz = e1x * e2y - e1y * e2x;
+                if (fx * dsX + fy * dsY + fz * dsZ < 0) {
+                    tri[0] = kA; tri[1] = kC; tri[2] = kB; tri[3] = kC; tri[4] = kD; tri[5] = kB;
+                } else {
+                    tri[0] = kA; tri[1] = kB; tri[2] = kC; tri[3] = kC; tri[4] = kB; tri[5] = kD;
+                }
+                if (vOut + 6 > maxQ * 6) break;
+                for (let t = 0; t < 6; t++) put(tri[t], cr, cg, cb);
             }
         }
-        g.setDrawRange(0, q * 3);
+        const q = vOut / 6;
+        // non-indexed geometry: every quad is 6 vertices, so the draw range
+        // must count q*6 verts (q*3 silently dropped half of the mesh, which
+        // is what made the terrain look like flat stripes with gaps).
+        g.setDrawRange(0, q * 6);
         g.attributes.position.needsUpdate = true;
         g.attributes.normal.needsUpdate = true;
         g.attributes.color.needsUpdate = true;

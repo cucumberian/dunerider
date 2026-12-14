@@ -50,7 +50,8 @@ ok('spawn settled', alt(w) > 0.7 && alt(w) < 1.6 && w.bike.contacts[1],
 // 2 acceleration
 w = mkWorld();
 step(w, IN({ throttle: 1 }), 10);
-ok('accel sane', w.bike.speedKmh > 90 && w.bike.speedKmh < 180,
+// the bike is deliberately a fast freeride machine (~300 km/h top end)
+ok('accel sane', w.bike.speedKmh > 90 && w.bike.speedKmh < 320,
    'v=' + w.bike.speedKmh.toFixed(0));
 ok('ride altitude stable', alt(w) > 0.4 && alt(w) < 2.2, 'alt=' + alt(w).toFixed(2));
 
@@ -67,38 +68,36 @@ ok('brake stops', minV < 20, 'minV=' + minV.toFixed(0));
 // 4 uphill vs flat
 w = mkWorld();
 step(w, IN({ throttle: 1 }), 4);
-const flatV = w.bike.speedKmh;
-// start at the mountain foothills, heading straight UP the gradient
-// find a genuinely steep approach around the mountain
-let foot = null, bestDir = null, bestSteep = 0;
-for (let a = 0; a < 16 && (!foot || bestSteep < 1.5); a++) {
-    const cand = w.planet.axisMount.clone().applyAxisAngle(
-        new THREE.Vector3(0, 1, 0), 0.05 + a * 0.015).normalize();
-    const rHere = w.planet.radiusAt(cand);
-    const t0v = new THREE.Vector3(1, 0, 0).cross(cand).normalize();
-    const t1v = new THREE.Vector3().crossVectors(cand, t0v).normalize();
-    for (const base of [t0v, t1v, t0v.clone().add(t1v).normalize(), t0v.clone().sub(t1v).normalize()]) {
-        for (const sgn of [1, -1]) {
-            const dir = base.clone().multiplyScalar(sgn);
-            const probe = cand.clone().applyAxisAngle(dir, 0.01).normalize();
-            const steep = (w.planet.radiusAt(probe) - rHere) / 0.01;
-            // ridable climb: 5..35 degrees, not a cliff
-            if (steep > bestSteep && steep > 2 && steep < 15) {
-                bestSteep = steep; bestDir = dir.clone().projectOnPlane(cand).normalize(); foot = cand;
-            }
-        }
+// find a real, rideable uphill: sample tangent directions and measure the
+// TRUE slope (arc length in metres, not offset radians on the unit sphere)
+let best = null;
+const Rpl = w.planet.R;
+const slopeAlong = (dir0, t, arc = 20) => (w.planet.radiusAt(
+    dir0.clone().addScaledVector(t, arc / Rpl).normalize()) - w.planet.radiusAt(dir0)) / arc;
+let rnd2 = 7;
+const rndf = () => (rnd2 = (rnd2 * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+for (let i = 0; i < 4000 && !best; i++) {
+    const cand = new THREE.Vector3(rndf() * 2 - 1, rndf() * 2 - 1, rndf() * 2 - 1).normalize();
+    if (Math.abs(cand.y) > 0.93) continue;
+    const t1 = new THREE.Vector3(1, 0, 0).cross(cand).normalize();
+    const t2 = new THREE.Vector3().crossVectors(cand, t1).normalize();
+    for (let d = 0; d < 8; d++) {
+        const b = d / 8 * Math.PI * 2;
+        const t = t1.clone().multiplyScalar(Math.cos(b)).addScaledVector(t2, Math.sin(b)).normalize();
+        const deg = Math.atan(slopeAlong(cand, t)) * 180 / Math.PI;
+        if (deg > 12 && deg < 20) { best = { dir: cand, t, deg }; break; }
     }
 }
-console.log('  (uphill slope at start:', bestSteep.toFixed(2), ')');
-w.bike.place(foot, bestDir);
+ok('found an uphill to test', !!best, best ? best.deg.toFixed(0) + ' deg' : 'no slope found');
+w.bike.place(best.dir, best.t);
 const r0 = w.bike.pos.length();
 let rMax = r0;
-for (let i = 0; i < 300; i++) {
+for (let i = 0; i < 360; i++) {
     w.bike.update(1 / 60, IN({ throttle: 1 }), w.weather, w.sand);
     w.planet.update(w.bike.pos, 1 / 60, w.weather.wind, w.weather.strength());
     rMax = Math.max(rMax, w.bike.pos.length());
 }
-ok('uphill climbs', rMax > r0 + 5,
+ok('uphill climbs', rMax > r0 + 6,
    'peak +' + (rMax - r0).toFixed(1) + 'm, end ' + (w.bike.pos.length() - r0).toFixed(1) + 'm');
 
 // 5 jump without flip lands clean

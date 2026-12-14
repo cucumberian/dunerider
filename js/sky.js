@@ -119,6 +119,18 @@ class Sky {
         this.time = CFG.START_HOUR;         // hours 0..24
         this.nightFactor = 0;
 
+        // ---- orbital framework -------------------------------------------
+        // Everything follows T^2 = 4*pi^2*a^3/mu with one mu per parent body,
+        // in scene units and seconds. Pick ONE reference orbit (Dune around the
+        // giant) and every satellite / belt radius gets its real orbital speed
+        // from it instead of an arbitrary per-body constant.
+        this.GS_ORBIT = 20000;     // giant -> sun
+        this.DUNE_ORBIT = 5900;    // Dune -> giant (low orbit, giant fills the sky)
+        this.T_DUNE = 1150;        // Dune's orbital period around the giant, s
+        this.T_GIANT = 9000;       // giant's year around the sun, s
+        this.MU_GIANT = 4 * Math.PI * Math.PI * Math.pow(this.DUNE_ORBIT, 3) / (this.T_DUNE * this.T_DUNE);
+        this.ORBIT_K = 2 * Math.PI * Math.pow(this.DUNE_ORBIT, 1.5) / this.T_DUNE;
+
         this.sun = new THREE.DirectionalLight(0xffe8c0, 1.0);
         this.sun.castShadow = false;
         scene.add(this.sun);
@@ -243,8 +255,8 @@ class Sky {
         this.moonPlane.rotation.copy(this.rings.rotation);
         this.giantGroup.add(this.moonPlane);
         this.moons = [];
-        // Kepler's third law: angular speed ~ orb^-1.5 (inner moons faster)
-        const KEPLER_K = 2600;
+        // Kepler's third law around the giant, tied to Dune's own orbit
+        const KEPLER_K = this.ORBIT_K;
         const mdefs = [
             { r: 90,  orb: 5200, col: 0xd8c8a8 },
             { r: 60,  orb: 6300, col: 0xb8a890 },
@@ -267,59 +279,112 @@ class Sky {
             .normalize();
         this.ringE2 = new THREE.Vector3().crossVectors(this.ringN, this.ringE1).normalize();
 
-        // asteroid belt circling the GIANT: merged low-poly rocks per
-        // sub-ring, Kepler differential rotation, lit by the sun
+        // ---- asteroid belt around the giant --------------------------------
+        // Rocks are merged into one mesh per sub-ring (one draw call), but every
+        // rock keeps its own centre, spin axis, phase and speed as vertex
+        // attributes, so the vertex shader can tumble each of them separately.
+        this._beltTime = 0;
         this.beltRings = [];
-        const ringDefs = [
-            { n: 70, r: 4800, sp: 2600 / Math.pow(4800, 1.5) },
-            { n: 64, r: 5500, sp: 2600 / Math.pow(5500, 1.5) },
-            { n: 58, r: 6300, sp: 2600 / Math.pow(6300, 1.5) },
-            { n: 48, r: 7000, sp: 2600 / Math.pow(7000, 1.5) },
+        const beltMat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false });
+        beltMat.onBeforeCompile = (sh) => {
+            sh.uniforms.uTime = { value: 0 };
+            sh.vertexShader = 'attribute vec3 aCen;\n attribute vec3 aAx;\n attribute vec2 aRot;\n uniform float uTime;\n' +
+                sh.vertexShader
+                    .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+                        {
+                            float ang0 = aRot.x + uTime * aRot.y;
+                            float c0 = cos(ang0), s0 = sin(ang0);
+                            objectNormal = objectNormal * c0 + cross(aAx, objectNormal) * s0
+                                         + aAx * dot(aAx, objectNormal) * (1.0 - c0);
+                        }`)
+                    .replace('#include <begin_vertex>', `
+                        vec3 transformed = vec3(position);
+                        {
+                            vec3 rel = transformed - aCen;
+                            float ang = aRot.x + uTime * aRot.y;
+                            float ca = cos(ang), sa = sin(ang);
+                            rel = rel * ca + cross(aAx, rel) * sa + aAx * dot(aAx, rel) * (1.0 - ca);
+                            transformed = aCen + rel;
+                        }`);
+            beltMat.userData.shader = sh;
+        };
+        this.beltMat = beltMat;
+        const beltRings = [
+            { n: 80, r: 4700 }, { n: 74, r: 5300 }, { n: 66, r: 5900 },
+            { n: 60, r: 6400 }, { n: 54, r: 6900 }, { n: 44, r: 7300 },
         ];
+        const beltPal = [
+            [0.72, 0.66, 0.55], [0.55, 0.48, 0.40], [0.82, 0.76, 0.64],
+            [0.46, 0.42, 0.40], [0.66, 0.55, 0.44], [0.60, 0.58, 0.56],
+        ];
+        const rnd = (a, b) => a + Math.random() * (b - a);
         const m4 = new THREE.Matrix4(), nm3 = new THREE.Matrix3(), v3 = new THREE.Vector3();
-        for (const rd of ringDefs) {
-            const pos = [], nor = [], idx = [];
+        for (const rd of beltRings) {
+            const pos = [], nor = [], col = [], cen = [], ax = [], rot = [], idx = [];
             let vo = 0;
             for (let i = 0; i < rd.n; i++) {
-                const g = new THREE.IcosahedronGeometry(9 + Math.random() * 22, 0);
+                // shape variety: a few polyhedra, then random per-axis squash
+                const kind = Math.floor(Math.random() * 4);
+                const size = 4 + Math.pow(Math.random(), 1.8) * 42;
+                let g;
+                if (kind === 0) g = new THREE.IcosahedronGeometry(size, 0);
+                else if (kind === 1) g = new THREE.IcosahedronGeometry(size, 1);
+                else if (kind === 2) g = new THREE.OctahedronGeometry(size, 0);
+                else g = new THREE.DodecahedronGeometry(size, 0);
                 const p = g.attributes.position;
-                const f = 0.7 + Math.random() * 0.6;
+                const sx = rnd(0.6, 1.5), sy = rnd(0.45, 1.3), sz = rnd(0.6, 1.5);
                 for (let k = 0; k < p.count; k++) {
-                    p.setXYZ(k, p.getX(k) * f, p.getY(k) * f * 0.75, p.getZ(k) * f);
+                    const f = 0.72 + Math.random() * 0.55;
+                    p.setXYZ(k, p.getX(k) * f * sx, p.getY(k) * f * sy, p.getZ(k) * f * sz);
                 }
                 g.computeVertexNormals();
+                // orbit position inside the ring (slight eccentricity + height)
                 const aa = Math.random() * Math.PI * 2;
-                const rr = rd.r * (0.9 + Math.random() * 0.2);
-                const hh = (Math.random() - 0.5) * 260;
+                const rr = rd.r * (0.94 + Math.random() * 0.12);
+                const hh = (Math.random() - 0.5) * 300;
+                const cx = Math.cos(aa) * rr, cy = hh, cz = Math.sin(aa) * rr;
                 m4.makeRotationY(Math.random() * 6.28);
-                m4.setPosition(Math.cos(aa) * rr, hh, Math.sin(aa) * rr);
+                m4.setPosition(cx, cy, cz);
                 nm3.getNormalMatrix(m4);
+                // own spin: random axis, slow random speed
+                const axV = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1));
+                if (axV.lengthSq() < 1e-4) axV.set(0, 1, 0);
+                axV.normalize();
+                const ph = Math.random() * Math.PI * 2;
+                const sp = rnd(0.02, 0.22) * (Math.random() < 0.5 ? -1 : 1);
+                const base = beltPal[Math.floor(Math.random() * beltPal.length)];
+                const shade = 0.72 + Math.random() * 0.5;
                 for (let k = 0; k < p.count; k++) {
                     v3.fromBufferAttribute(p, k).applyMatrix4(m4);
                     pos.push(v3.x, v3.y, v3.z);
                     v3.fromBufferAttribute(g.attributes.normal, k).applyMatrix3(nm3).normalize();
                     nor.push(v3.x, v3.y, v3.z);
+                    col.push(base[0] * shade, base[1] * shade, base[2] * shade);
+                    cen.push(cx, cy, cz);
+                    ax.push(axV.x, axV.y, axV.z);
+                    rot.push(ph, sp);
                 }
                 if (g.index) {
                     const gi = g.index.array;
                     for (let k = 0; k < gi.length; k++) idx.push(gi[k] + vo);
-                    vo += p.count;
                 } else {
                     for (let k = 0; k < p.count; k++) idx.push(vo + k);
-                    vo += p.count;
                 }
+                vo += p.count;
                 g.dispose();
             }
             const bg = new THREE.BufferGeometry();
             bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
             bg.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nor), 3));
+            bg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+            bg.setAttribute('aCen', new THREE.BufferAttribute(new Float32Array(cen), 3));
+            bg.setAttribute('aAx', new THREE.BufferAttribute(new Float32Array(ax), 3));
+            bg.setAttribute('aRot', new THREE.BufferAttribute(new Float32Array(rot), 2));
             bg.setIndex(idx);
-            const mesh = new THREE.Mesh(bg, new THREE.MeshLambertMaterial({
-                color: 0xb8a888, fog: false,
-            }));
+            const mesh = new THREE.Mesh(bg, beltMat);
             mesh.frustumCulled = false;
             this.moonPlane.add(mesh);
-            this.beltRings.push({ pts: mesh, sp: rd.sp });
+            this.beltRings.push({ pts: mesh, sp: this.ORBIT_K / Math.pow(rd.r, 1.5) });
         }
 
         // giantshine: the gas giant lights the player planet at night
@@ -330,6 +395,12 @@ class Sky {
         this.giantDir = new THREE.Vector3(0, 0.5, -1);
         this.orbitPhase = 1.2;
         this.yearPhase = 0.6;      // giant's slow orbit around the sun
+        // Dune's spin axis: tilted against the ecliptic (= the ring plane),
+        // which is what gives the seasons to the day/night circle
+        this.spinAxis = this.ringN.clone().applyAxisAngle(this.ringE1, 0.38).normalize();
+        this._helio = new THREE.Vector3();
+
+        this._worldUp = new THREE.Vector3(0, 1, 0);
     }
 
     _sample(t) {
@@ -347,30 +418,85 @@ class Sky {
         return { sunI, amb: a.amb + (b.amb - a.amb) * f };
     }
 
-    update(dt, weather) {
+    update(dt, weather, upDir) {
         this.time = (this.time + dt * 24 / CFG.DAY_LENGTH) % 24;
-        this.orbitPhase = (this.orbitPhase + dt * Math.PI * 2 / 1800) % (Math.PI * 2);
-        this.yearPhase = (this.yearPhase + dt * Math.PI * 2 / 4800) % (Math.PI * 2);
-        this.giant.rotation.y += dt * 0.03;
+        // Kepler: a lower orbit is a faster one
+        // orbital motion straight from Kepler's third law
+        this.orbitPhase = (this.orbitPhase + dt * this.ORBIT_K / Math.pow(this.DUNE_ORBIT, 1.5)) % (Math.PI * 2);
+        this.yearPhase = (this.yearPhase + dt * Math.PI * 2 / this.T_GIANT) % (Math.PI * 2);
+        // Jupiter's own axis is tilted against the ring / satellite plane: the
+        // bands spin around a tilted axis while the rings and moons stay in the
+        // orbital plane. Without this the whole system looked like a flat disc.
+        this.giantSpin = (this.giantSpin || 0) + dt * 0.05;
+        const tiltQ = this._giantTilt || (this._giantTilt = new THREE.Quaternion()
+            .setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.36));
+        const spinQ = this._giantSpinQ || (this._giantSpinQ = new THREE.Quaternion());
+        spinQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.giantSpin);
+        this.giant.quaternion.copy(tiltQ).multiply(spinQ);
         for (const m of this.moons) m.ang += m.sp * dt;
         for (const br of this.beltRings) br.pts.rotation.y += br.sp * dt;
+        // each asteroid tumbles around its own random axis (vertex shader)
+        this._beltTime += dt;
+        if (this.beltMat && this.beltMat.userData.shader) {
+            this.beltMat.userData.shader.uniforms.uTime.value = this._beltTime;
+        }
         this.giantLight.intensity = this.nightFactor * 0.45;
-        // daily circle (planet spin) + slow yearly precession (giant's orbit)
-        const th = (this.time / 24) * Math.PI * 2 - Math.PI / 2;
-        this.sunDir.set(Math.cos(th), Math.sin(th), 0.35).normalize()
-            .applyAxisAngle(this._yAxis || (this._yAxis = new THREE.Vector3(0, 1, 0)), this.yearPhase);
-        const elev = Math.max(0, this.sunDir.y);
+
+        // ---------------- one sun for the whole system --------------------
+        // Everything is a direction as seen from Dune, inside the ecliptic
+        // plane (= the giant's ring plane):
+        //   giant  : GS_ORBIT from the sun, angle = yearPhase
+        //   Dune   : DUNE_ORBIT from the giant, angle = orbitPhase
+        // so Dune's heliocentric position — and with it the direction to the
+        // sun — genuinely follows the giant's year instead of being a separate
+        // cosmetic dial. Day and night then come from Dune's own rotation: the
+        // surface turns once per day, so the apparent sun circles the spin axis.
+        const cy = Math.cos(this.yearPhase), sy = Math.sin(this.yearPhase);
+        const co = Math.cos(this.orbitPhase), so = Math.sin(this.orbitPhase);
+        const a1 = this.GS_ORBIT * cy + this.DUNE_ORBIT * co;   // along ringE1
+        const a2 = this.GS_ORBIT * sy + this.DUNE_ORBIT * so;   // along ringE2
+        this._helio.copy(this.ringE1).multiplyScalar(-a1)
+            .addScaledVector(this.ringE2, -a2).normalize();
+        // The clock is LOCAL SOLAR TIME, so it always agrees with the light:
+        // the sun is rotated to the observer's meridian for 12:00 and then the
+        // daily angle is applied. A single global hour would put "midnight"
+        // over a sunlit dune field on the other side of the planet.
+        const up = upDir || this._worldUp;
+        const upH = (this._upH || (this._upH = new THREE.Vector3()))
+            .copy(up).addScaledVector(this.spinAxis, -up.dot(this.spinAxis));
+        const sunH = (this._sunH || (this._sunH = new THREE.Vector3()))
+            .copy(this._helio).addScaledVector(this.spinAxis, -this._helio.dot(this.spinAxis));
+        let noonAng = 0;
+        if (upH.lengthSq() > 1e-8 && sunH.lengthSq() > 1e-8) {
+            upH.normalize(); sunH.normalize();
+            const cr = (this._cr || (this._cr = new THREE.Vector3())).crossVectors(sunH, upH);
+            noonAng = Math.atan2(cr.dot(this.spinAxis), sunH.dot(upH));
+        }
+        const spin = noonAng + ((this.time - 12) / 24) * Math.PI * 2;
+        this.sunDir.copy(this._helio).applyAxisAngle(this.spinAxis, spin).normalize();
+
+        // sun altitude over the LOCAL horizon (the radial), never world Y:
+        // on a sphere the world Y says nothing about where you are standing
+        const elev = this.sunDir.dot(up);
+        const day = THREE.MathUtils.smoothstep(elev, -0.06, 0.16);
         const pal = this._sample(this.time);
-        this.nightFactor = 1 - THREE.MathUtils.clamp(elev * 4 + pal.sunI, 0, 1);
+        this.nightFactor = 1 - day;
+        this.sunAlt = elev;
 
         this.sun.position.copy(this.sunDir).multiplyScalar(300);
         this.sun.color.copy(this._c.sun);
-        this.sun.intensity = pal.sunI;
+        this.sun.intensity = pal.sunI * day;
 
         this.moon.position.copy(this.sunDir).multiplyScalar(-300);
         this.moon.position.y = Math.abs(this.moon.position.y);
         this.moon.intensity = this.nightFactor * 0.25;
-        this.hemi.intensity = pal.amb;
+        this.hemi.intensity = pal.amb * (0.55 + 0.45 * day);
+
+        // the sky bodies are lit by the same sun, but they have to stay
+        // readable at night (the giant is the whole point of the night sky)
+        const selfLit = 0.10 + 0.32 * this.nightFactor;
+        this.giant.material.emissive.copy(this._c.sun).multiplyScalar(selfLit);
+        for (const m of this.moons) m.mesh.material.emissive.copy(this._c.sun).multiplyScalar(selfLit * 0.8);
 
         // weather blends fog toward storm orange and cuts visibility
         const storm = weather.stormFactor;
@@ -390,7 +516,7 @@ class Sky {
         const ang = this.orbitPhase;
         this.giantDir.copy(this.ringE1).multiplyScalar(Math.cos(ang))
             .addScaledVector(this.ringE2, Math.sin(ang)).normalize();
-        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 8000);
+        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, this.DUNE_ORBIT);
         this.giantLight.position.copy(this.giantDir).multiplyScalar(100);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
@@ -401,8 +527,9 @@ class Sky {
         this.sunDisc.lookAt(camera.position);
         this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -16000);
         this.moonDisc.lookAt(camera.position);
-        const sunUp = this.sunDir.y > -0.05;
-        const moonUp = this.sunDir.y < 0.05;
+        const alt = this.sunAlt === undefined ? this.sunDir.y : this.sunAlt;
+        const sunUp = alt > -0.09;
+        const moonUp = alt < 0.09;
         this.sunDisc.visible = sunUp;
         this.moonDisc.visible = moonUp;
     }
