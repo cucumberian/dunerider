@@ -102,7 +102,7 @@ class Worm {
         // the segmented look.
         const N = this.segCount, RG = 8;
         this._RG = RG;
-        this._vCount = N * RG + 1;                // + head cap centre
+        this._vCount = N * RG + 2;                // + head cap centre + tail cap centre
         const pos = new Float32Array(this._vCount * 3);
         const col = new Float32Array(this._vCount * 3);
         const idx = [];
@@ -115,6 +115,10 @@ class Worm {
         }
         const headC = N * RG;
         for (let j = 0; j < RG; j++) idx.push(headC, (j + 1) % RG, j);
+        // close the tail too: without this cap the tube ended in an open
+        // stump and you could see straight into the hollow body from behind
+        const tailC = N * RG + 1, tb = (N - 1) * RG;
+        for (let j = 0; j < RG; j++) idx.push(tailC, tb + j, tb + ((j + 1) % RG));
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
         g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -511,6 +515,18 @@ class Worm {
         t0.normalize();
         const hcap = this._v3.copy(pts[0]).addScaledVector(t0, this._segRadius(0) * 0.04);
         pos[hc] = hcap.x; pos[hc + 1] = hcap.y; pos[hc + 2] = hcap.z;
+        // tail cap vertex: rounded end tapering back along the body tangent
+        const tc = (N * RG + 1) * 3;
+        const tailR = this._segRadius(N - 1);
+        const t1 = this._v3.copy(pts[N - 1]).sub(pts[N - 2]);
+        if (t1.lengthSq() < 1e-10) t1.copy(t0);
+        t1.normalize();
+        const tcap = this._v3.copy(pts[N - 1]).addScaledVector(t1, tailR * 0.55);
+        pos[tc] = tcap.x; pos[tc + 1] = tcap.y; pos[tc + 2] = tcap.z;
+        const uvc = geo.attributes.uv.array;
+        uvc[(N * RG + 1) * 2] = 0.5;
+        uvc[(N * RG + 1) * 2 + 1] = 4.0;
+        geo.attributes.uv.needsUpdate = true;
 
         geo.attributes.position.needsUpdate = true;
         geo.computeVertexNormals();
