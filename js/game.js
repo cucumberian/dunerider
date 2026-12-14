@@ -16,6 +16,10 @@ class Game {
         // to orbit the view around the bike without touching the controls
         this.lookYaw = 0; this.lookPitch = 0; this._rmb = false;
         this.lookMode = false;     // X: sticky direction adjust of the CURRENT camera
+        // B toggles the pivot of the free look: false = the rig orbits the
+        // bike; true = the camera stays in place and only its aim turns
+        // around its own axis (yaw about the local vertical through it).
+        this.lookSelf = false;
         this._lookTmp = new THREE.Vector3(); this._lookTmp2 = new THREE.Vector3();
         this._lookAxis = new THREE.Vector3(); this._lookRel = new THREE.Vector3();
         // free camera frame (relative to the planet surface, not world axes)
@@ -131,7 +135,11 @@ class Game {
             // hold V or the right mouse button to look around
             if (!(this.keys.look || this._rmb || this.lookMode || this.keys.camLock)) return;
             this.lookYaw -= e.movementX * 0.005;
-            this.lookPitch = THREE.MathUtils.clamp(this.lookPitch - e.movementY * 0.004, -0.55, 0.95);
+            // orbiting the bike allows steep down/up angles now; rotating in
+            // place around the camera's own axis uses a symmetric full range
+            const pmin = this.lookSelf ? -1.35 : -1.25;
+            const pmax = 1.35;
+            this.lookPitch = THREE.MathUtils.clamp(this.lookPitch - e.movementY * 0.004, pmin, pmax);
         });
         document.addEventListener('mousedown', (e) => {
             if (e.button === 2) { this._rmb = true; e.preventDefault(); }
@@ -156,7 +164,7 @@ class Game {
             KeyD: 'right', ArrowRight: 'right',
             ShiftLeft: 'boost', ShiftRight: 'boost', CapsLock: 'leanBack', Space: 'leanFwd', KeyF: 'hop', KeyR: 'reset',
             KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
-            KeyV: 'look', KeyX: 'lookToggle', KeyG: 'freeCam', KeyZ: 'camLock',
+            KeyV: 'look', KeyX: 'lookToggle', KeyG: 'freeCam', KeyZ: 'camLock', KeyB: 'lookPivot',
         };
         window.addEventListener('keydown', (e) => {
             if (e.code === 'Escape') {
@@ -176,6 +184,12 @@ class Game {
             if (e.code === 'KeyX' && this.keys.lookToggle) {
                 this.lookMode = !this.lookMode;
                 if (!this.lookMode) { this.lookYaw = 0; this.lookPitch = 0; }
+            }
+            // B: switch the look pivot — orbit the bike or turn in place
+            if (e.code === 'KeyB' && !e.repeat) {
+                this.lookSelf = !this.lookSelf;
+                this.lookYaw = 0; this.lookPitch = 0;
+                this._popup(this.lookSelf ? 'ОБЗОР: ВОКРУГ СЕБЯ' : 'ОБЗОР: ВОКРУГ БАЙКА');
             }
             // G toggles the observational free camera
             if (e.code === 'KeyG' && this.keys.freeCam) {
@@ -372,19 +386,34 @@ class Game {
             toB.applyAxisAngle(rightAxL, this.lookPitch);
             cl.copy(cp).addScaledVector(toB, dist);
         } else if (this.lookYaw !== 0 || this.lookPitch !== 0) {
-            const rel = this._lookRel.copy(cp).sub(b.pos);
-            const yawAxis = b.up;
-            cp.sub(b.pos).applyAxisAngle(yawAxis, this.lookYaw);
-            cl.sub(b.pos).applyAxisAngle(yawAxis, this.lookYaw);
-            // pitch axis: the rig's own right vector
-            const rightAx = this._lookAxis.crossVectors(yawAxis, cp).normalize();
-            cp.applyAxisAngle(rightAx, this.lookPitch);
-            cl.applyAxisAngle(rightAx, this.lookPitch);
-            cp.add(b.pos); cl.add(b.pos);
-            // never let the free look put the camera in the sand
-            const minR = this.terrain.radiusAtXYZ(cp.x, cp.y, cp.z) + 1.0;
-            if (cp.length() < minR) cp.setLength(minR);
-            void rel;
+            if (this.lookSelf) {
+                // rotate the camera around its OWN axis: its position stays
+                // where the chase rig put it, only the aim turns — yaw about
+                // the local vertical through the camera, then pitch about the
+                // camera's own right vector
+                const upAx = this._lookAxis.copy(cp).normalize();
+                cl.sub(cp);
+                cl.applyAxisAngle(upAx, this.lookYaw);
+                const rightAx = this._lookRel.crossVectors(cl, upAx);
+                if (rightAx.lengthSq() > 1e-8) {
+                    rightAx.normalize();
+                    cl.applyAxisAngle(rightAx, this.lookPitch);
+                }
+                cl.add(cp);
+            } else {
+                // orbit the whole rig around the bike (wider pitch range now)
+                const yawAxis = b.up;
+                cp.sub(b.pos).applyAxisAngle(yawAxis, this.lookYaw);
+                cl.sub(b.pos).applyAxisAngle(yawAxis, this.lookYaw);
+                // pitch axis: the rig's own right vector
+                const rightAx = this._lookAxis.crossVectors(yawAxis, cp).normalize();
+                cp.applyAxisAngle(rightAx, this.lookPitch);
+                cl.applyAxisAngle(rightAx, this.lookPitch);
+                cp.add(b.pos); cl.add(b.pos);
+                // never let the free look put the camera in the sand
+                const minR = this.terrain.radiusAtXYZ(cp.x, cp.y, cp.z) + 1.0;
+                if (cp.length() < minR) cp.setLength(minR);
+            }
         }
         this.camera.position.copy(cp);
         if (sh > 0.001) {
@@ -461,6 +490,31 @@ class Game {
         const LATMAX = 85 * Math.PI / 180;
         const myMax = Math.log(Math.tan(Math.PI / 4 + LATMAX / 2));
         const sunDir = sky.sunDir;
+        // eclipse shadow grid at HALF resolution: cheap (and fits the PS1
+        // look); only sampled where a body can actually shade Dune
+        const hasShadow = !!(sky.shadowAtDir && sky._shadowAll && sky._shadowAll.length);
+        const S2 = S >> 1;
+        const eclGrid = this._miniEcl || (this._miniEcl = new Float32Array(S2 * S2));
+        if (hasShadow) {
+            for (let gy = 0; gy < S2; gy++) {
+                const py2 = gy * 2 + 0.5;
+                const v2 = (py2 / (S - 1)) * 2 - 1, my2 = -v2 * myMax;
+                const lat2 = 2 * Math.atan(Math.exp(my2)) - Math.PI / 2;
+                const cl2 = Math.cos(lat2), sl2 = Math.sin(lat2);
+                for (let gx = 0; gx < S2; gx++) {
+                    const px2 = gx * 2 + 0.5;
+                    const lon2 = ((px2 / (S - 1)) * 2 - 1) * Math.PI;
+                    const cs2 = Math.cos(lon2), sn2 = Math.sin(lon2);
+                    d.set(spin.x * sl2 + (e1.x * cs2 + e2.x * sn2) * cl2,
+                          spin.y * sl2 + (e1.y * cs2 + e2.y * sn2) * cl2,
+                          spin.z * sl2 + (e1.z * cs2 + e2.z * sn2) * cl2).normalize();
+                    let eclv = 1;
+                    if (THREE.MathUtils.smoothstep(d.dot(sunDir), -0.10, 0.14) > 0.01)
+                        eclv = sky.shadowAtDir(d);
+                    eclGrid[gy * S2 + gx] = eclv;
+                }
+            }
+        }
         for (let py = 0; py < S; py++) {
             const v = (py / (S - 1)) * 2 - 1;
             const my = -v * myMax;
@@ -503,7 +557,7 @@ class Game {
                 // eclipses: the giant / planets / moons can cover the sun for
                 // this spot on Dune — a dark shadow patch on the day side
                 let ecl = 1;
-                if (dayF > 0.01 && sky.shadowAtDir) ecl = sky.shadowAtDir(d);
+                if (hasShadow && dayF > 0.01) ecl = eclGrid[(py >> 1) * S2 + (px >> 1)];
                 shade *= 0.24 + 0.76 * dayF * (0.10 + 0.90 * ecl);
                 data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;

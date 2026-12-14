@@ -197,5 +197,22 @@ ok('sun light dims in eclipse at the rider',
    clearRider !== null && sky.eclipse >= 0 && eclAtRider0 <= 0.999 && sunI0 >= 0,
    'ecl@0=' + eclAtRider0.toFixed(2) + ' sunI=' + sunI0.toFixed(3) + (clearRider ? ' clear=' + clearRider.toFixed(3) : ''));
 
+// 9) asteroid belt rocks are included as eclipse occluders too
+let beltRockN = 0;
+for (const br of sky.beltRings) beltRockN += br.rocks ? br.rocks.length : 0;
+let beltActivePhases = 0, beltInAll = false;
+for (let oi = 0; oi < 72; oi++) {
+    sky.yearPhase = 0;
+    sky.orbitPhase = oi / 72 * Math.PI * 2;
+    sky.update(0, weather, up0);
+    if (sky._beltActive.length > 0) {
+        beltActivePhases++;
+        if (sky._shadowAll.some(b => b.x !== undefined && b.c)) beltInAll = true;
+    }
+}
+ok('asteroid belt rocks are eclipse occluders',
+   sky.beltRings.length === 4 && beltRockN === 242 && beltActivePhases > 0 && beltInAll,
+   'rocks=' + beltRockN + ', phases with belt candidates=' + beltActivePhases + '/72');
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);

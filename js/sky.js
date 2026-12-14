@@ -569,6 +569,7 @@ class Sky {
         const m4 = new THREE.Matrix4(), nm3 = new THREE.Matrix3(), v3 = new THREE.Vector3();
         for (const rd of beltRings) {
             const pos = [], nor = [], col = [], cen = [], ax = [], rot = [], idx = [];
+            const rocks = [];
             let vo = 0;
             for (let i = 0; i < rd.n; i++) {
                 // shape variety: a few polyhedra, then random per-axis squash
@@ -613,8 +614,11 @@ class Sky {
                 const sp = rnd(0.008, 0.05) * (Math.random() < 0.5 ? -1 : 1);
                 const base = beltPal[Math.floor(Math.random() * beltPal.length)];
                 const shade = 0.72 + Math.random() * 0.5;
+                let rmax = 0;
                 for (let k = 0; k < p.count; k++) {
                     v3.fromBufferAttribute(p, k).applyMatrix4(m4);
+                    const dr = Math.hypot(v3.x - cx, v3.y - cy, v3.z - cz);
+                    if (dr > rmax) rmax = dr;
                     pos.push(v3.x, v3.y, v3.z);
                     v3.fromBufferAttribute(g.attributes.normal, k).applyMatrix3(nm3).normalize();
                     nor.push(v3.x, v3.y, v3.z);
@@ -631,6 +635,8 @@ class Sky {
                 }
                 vo += p.count;
                 g.dispose();
+                // occluder record for eclipses on Dune (centre + bounding radius)
+                rocks.push({ x: cx, y: cy, z: cz, r: rmax, c: new THREE.Vector3() });
             }
             const bg = new THREE.BufferGeometry();
             bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
@@ -643,7 +649,7 @@ class Sky {
             const mesh = new THREE.Mesh(bg, beltMat);
             mesh.frustumCulled = false;
             this.moonPlane.add(mesh);
-            this.beltRings.push({ pts: mesh, sp: this.ORBIT_K / Math.pow(rd.r, 1.5) });
+            this.beltRings.push({ pts: mesh, sp: this.ORBIT_K / Math.pow(rd.r, 1.5), rocks });
         }
 
         // giantshine: the gas giant lights the player planet at night
@@ -859,6 +865,8 @@ class Sky {
         this._duneE1 = 0; this._duneE2 = 0;
         this._dunePos = new THREE.Vector3();
         this._sh = { n: new THREE.Vector3() };
+        this._shadowAll = [];          // main bodies + belt rocks that can shade Dune
+        this._beltActive = [];         // rocks currently near the sun-Dune line
     }
 
     // Refresh every occluder's heliocentric position (in the inertial frame
@@ -891,6 +899,47 @@ class Sky {
                 P.y + (b1.y * ca + b2.y * sa) * m.orb,
                 P.z + (b1.z * ca + b2.z * sa) * m.orb);
         }
+
+        // Pre-filter every occluder by whether its shadow cone can touch
+        // Dune at all (perpendicular distance to the sun->Dune line). This
+        // drops almost everything outside an eclipse and keeps the per-pixel
+        // shadow test cheap even with 242 belt rocks.
+        const all = this._shadowAll, active = this._beltActive;
+        all.length = 0;
+        active.length = 0;
+        const N = this.ringN;
+        const pd = Math.sqrt(P.x * P.x + P.y * P.y + P.z * P.z) || 1;
+        const uxP = -P.x / pd, uyP = -P.y / pd, uzP = -P.z / pd;   // Dune -> sun unit
+        const asunC = Math.asin(Math.min(1, this.SUN_RADIUS / pd));
+        const canHit = (cx, cy, cz, r) => {
+            const vx = cx - P.x, vy = cy - P.y, vz = cz - P.z;
+            const along = vx * uxP + vy * uyP + vz * uzP;
+            if (along <= 0) return false;           // behind Dune, cannot cover the sun
+            const perp2 = vx * vx + vy * vy + vz * vz - along * along;
+            const lim = this.DUNE_R + r + along * asunC + 100;
+            return perp2 <= lim * lim;
+        };
+        for (const b of this._shadowBodies) {
+            if (canHit(b.c.x, b.c.y, b.c.z, b.r)) all.push(b);
+        }
+        // asteroid belt: each rock is an occluder sphere on its ring, rotating
+        // with the ring mesh around the giant's axis (local Y of moonPlane)
+        for (const br of this.beltRings) {
+            const th = br.pts.rotation.y;
+            const ct = Math.cos(th), st = Math.sin(th);
+            for (const rk of br.rocks) {
+                const xr = rk.x * ct + rk.z * st;
+                const zr = -rk.x * st + rk.z * ct;
+                const a = gA + xr, b = gB - zr, y = rk.y;
+                const c = rk.c;
+                c.set(E1.x * a + E2.x * b + N.x * y,
+                      E1.y * a + E2.y * b + N.y * y,
+                      E1.z * a + E2.z * b + N.z * y);
+                if (!canHit(c.x, c.y, c.z, rk.r)) continue;
+                active.push(rk);
+                all.push(rk);
+            }
+        }
     }
 
     // Fraction (0..1) of the sun disc visible from the surface point whose
@@ -906,7 +955,7 @@ class Sky {
         const ux = -Xx / dS, uy = -Xy / dS, uz = -Xz / dS;   // unit direction to the sun
         const asun = Math.asin(Math.min(1, this.SUN_RADIUS / dS));
         let fac = 1;
-        const bodies = this._shadowBodies;
+        const bodies = this._shadowAll;
         for (let i = 0; i < bodies.length; i++) {
             const B = bodies[i];
             const vx = B.c.x - Xx, vy = B.c.y - Xy, vz = B.c.z - Xz;
