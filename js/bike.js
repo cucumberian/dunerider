@@ -193,11 +193,30 @@ class Bike {
             const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, seg), mat);
             c.add(m); return m;
         };
+        // Rear linkage kinematics: the swingarm is a RIGID arm of fixed length
+        // that rotates about its pivot, so the rear axle travels on an ARC.
+        // (Earlier it was stretched to reach the wheel — that looked like the
+        // damper extending all the time.)
+        this._rearPivot = { y: 0.02, z: -0.28 };
+        {
+            const dy0 = -CFG.SUS_REST - this._rearPivot.y;
+            const dz0 = -WB / 2 - this._rearPivot.z;
+            const L = Math.hypot(dy0, dz0);
+            this._rearArm = { L, dy0, dz0, delta: Math.atan2(-dz0, dy0), f: 0.42 };
+            // shock rest geometry: frame mount -> point on the swingarm
+            const top = { y: 0.62, z: -0.34 };
+            const by = this._rearPivot.y + 0.42 * dy0;
+            const bz = this._rearPivot.z + 0.42 * dz0;
+            this._shockTop = top;
+            this._shockRest = Math.hypot(by - top.y, bz - top.z);
+        }
         this._swingArms = [unitCyl(0.032, M.metal), unitCyl(0.032, M.metal)];
         this._chain = new THREE.Mesh(new THREE.BoxGeometry(0.035, 1, 0.05), M.dark);
         c.add(this._chain);
-        tube(c, [0, 0.66, -0.30], [0, 0.03, -0.30], 0.05, M.chrome, 8); // shock body
-        cyl(c, 0.065, 0.065, 0.18, M.body, 0, 0.58, -0.31, 0.12, 0, 0, 8);
+        this._shock = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 6), M.chrome);
+        c.add(this._shock);
+        this._spring = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 1, 8), M.body);
+        c.add(this._spring);
         // footpegs
         box(c, 0.46, 0.04, 0.06, M.metal, 0, 0.10, -0.10);
         // twin forks: fixed upper tubes + chrome sliders that follow the front
@@ -211,9 +230,23 @@ class Bike {
             this._forkSliders.push(sl);
         }
         box(c, 0.28, 0.05, 0.10, M.metal, 0, 0.06, 0.86);              // fork brace
-        // front fender
-        box(c, 0.19, 0.04, 0.46, M.body, 0, 0.05, 1.02, 0.16);
-        box(c, 0.19, 0.06, 0.14, M.body, 0, 0.14, 0.80, 0.55);
+        // front fender (moves with the lower fork legs)
+        this._frontFender = [
+            box(c, 0.19, 0.04, 0.46, M.body, 0, 0.05, 1.02, 0.16),
+            box(c, 0.19, 0.06, 0.14, M.body, 0, 0.14, 0.80, 0.55),
+        ];
+        for (const f of this._frontFender) {
+            f.userData.by = f.position.y; f.userData.bz = f.position.z;
+        }
+        // unit vector of the fork axis (steering head -> front axle at rest):
+        // the wheel has to slide along THIS line, not straight up
+        {
+            const ty = 0.86, tz = 0.42;
+            const ay = -CFG.SUS_REST, az = WB / 2;
+            const dy = ay - ty, dz = az - tz;
+            const dl = Math.hypot(dy, dz) || 1;
+            this._forkAxis = { y: dy / dl, z: dz / dl };
+        }
         // handlebar group (steers with the input)
         this.bar = new THREE.Group();
         this.bar.position.set(0, 1.02, 0.46);
@@ -914,20 +947,53 @@ class Bike {
         this.group.rotateZ(this.roll * 0.6);
         // suspension visuals: wheels travel, and the swingarm / chain / fork
         // sliders follow them instead of staying where they were modelled
-        const fy = -this.lens[0], ry = -this.lens[1];
-        this.wheelF.position.y = fy;
-        this.wheelR.position.y = ry;
         const halfWB = CFG.WHEELBASE / 2;
+        // Front wheel travels ALONG THE FORK AXIS: compression pulls it up and
+        // back along the tube, extension pushes it down and forward. Moving it
+        // straight up made the wheel slide sideways out of the sliders.
+        const dlF = this.lens[0] - CFG.SUS_REST;
+        const fy = -CFG.SUS_REST + this._forkAxis.y * dlF;
+        const fz = halfWB + this._forkAxis.z * dlF;
+        this.wheelF.position.set(0, fy, fz);
+        // rear axle on the swingarm arc (rigid arm, fixed length)
+        const P = this._rearPivot, arm = this._rearArm;
+        const comp = CFG.SUS_REST - this.lens[1];
+        const cC = THREE.MathUtils.clamp((arm.dy0 + comp) / arm.L, -1, 1);
+        const phi = arm.delta - Math.acos(cC);
+        const cph = Math.cos(phi), sph = Math.sin(phi);
+        const dyA = arm.dy0 * cph - arm.dz0 * sph;
+        const dzA = arm.dy0 * sph + arm.dz0 * cph;
+        const ry = P.y + dyA, rz = P.z + dzA;
+        this.wheelR.position.set(0, ry, rz);
+        if (this._frontFender) {
+            for (const f of this._frontFender) {
+                f.position.y = f.userData.by + this._forkAxis.y * dlF;
+                f.position.z = f.userData.bz + this._forkAxis.z * dlF;
+            }
+        }
         if (this._swingArms) {
-            this._aim(this._swingArms[0], -0.14, 0.02, -0.28, -0.14, ry, -halfWB);
-            this._aim(this._swingArms[1], 0.14, 0.02, -0.28, 0.14, ry, -halfWB);
+            this._aim(this._swingArms[0], -0.14, P.y, P.z, -0.14, ry, rz);
+            this._aim(this._swingArms[1], 0.14, P.y, P.z, 0.14, ry, rz);
             // chain run: countershaft -> rear sprocket
-            this._aim(this._chain, 0.15, 0.10, -0.10, 0.15, ry, -halfWB);
+            this._aim(this._chain, 0.15, 0.10, -0.10, 0.15, ry, rz);
+            // rear shock: frame mount -> swingarm mount. It may COMPRESS but
+            // never lengthens past its rest length (the tyre hangs, the spring
+            // just returns to its static sag).
+            const T = this._shockTop;
+            const my = P.y + arm.f * dyA, mz = P.z + arm.f * dzA;
+            let sy = my - T.y, sz = mz - T.z;
+            const len = Math.hypot(sy, sz) || 1e-4;
+            const useL = Math.min(len, this._shockRest);
+            sy /= len; sz /= len;
+            this._aim(this._shock, 0, T.y, T.z, 0, T.y + sy * useL, T.z + sz * useL);
+            // coil spring over the upper part of the shock
+            this._aim(this._spring, 0, T.y + sy * useL * 0.20, T.z + sz * useL * 0.20,
+                                      0, T.y + sy * useL * 0.72, T.z + sz * useL * 0.72);
         }
         if (this._forkSliders) {
             for (let k = 0; k < 2; k++) {
                 const sx = this._forkTops[k];
-                this._aim(this._forkSliders[k], sx, 0.10, 0.84, sx, fy, halfWB);
+                this._aim(this._forkSliders[k], sx, 0.10, 0.84, sx, fy, fz);
             }
         }
         const spd = this.vel.length();
