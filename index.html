@@ -19,7 +19,7 @@
     #topright { top: 12px; right: 16px; text-align: right; font-size: 20px; }
     #topright small { font-size: 12px; opacity: 0.8; }
     #odo { font-size: 13px; opacity: 0.85; }
-    #bottomleft { bottom: 12px; left: 170px; font-size: 14px; line-height: 1.5; }
+    #bottomleft { bottom: 12px; left: 314px; font-size: 14px; line-height: 1.5; }
     #bottomright { bottom: 12px; right: 16px; font-size: 12px; opacity: 0.75; text-align: right; }
     #arrowbox { display: inline-block; }
     #arrow { display: inline-block; transition: transform 0.2s; }
@@ -33,6 +33,24 @@
                      12% { transform: scale(1.15); opacity: 1; }
                      80% { transform: scale(1); opacity: 1; }
                      100% { transform: scale(1); opacity: 0; } }
+    #menu { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+            background: rgba(8,5,2,0.74); z-index: 20; font-family: 'Courier New', monospace; }
+    #menu.on { display: flex; }
+    #menupanel { width: min(700px, 92vw); max-height: 88vh; overflow-y: auto;
+                 background: #1a120a; border: 2px solid #6a4a20; box-shadow: 0 0 0 3px #000;
+                 padding: 18px 24px 20px; color: #ffe9c8; }
+    #menupanel h2 { margin: 0 0 14px; font-size: 22px; letter-spacing: 3px; color: #ffb850;
+                    text-shadow: 2px 2px 0 #401c00; }
+    #menupanel .row { display: flex; align-items: center; gap: 14px; padding: 4px 0; font-size: 15px; }
+    #menupanel .keys { flex: 0 0 190px; display: flex; gap: 5px; flex-wrap: wrap; }
+    #menupanel kbd { display: inline-block; padding: 3px 7px; min-width: 20px; text-align: center;
+                     font: bold 13px 'Courier New', monospace; color: #1a120a; background: #ffd070;
+                     border: 2px solid #6a4a20; box-shadow: 0 2px 0 #000; }
+    #menupanel .hint { margin-top: 10px; font-size: 12px; opacity: 0.7; }
+    #menuclose { margin-top: 16px; display: inline-block; padding: 8px 22px; font-weight: bold;
+                 cursor: pointer; color: #1a120a; background: #ffb850; border: 2px solid #000;
+                 box-shadow: 0 2px 0 #401c00; letter-spacing: 2px; }
+    #menuclose:hover { background: #ffd070; }
     #loading, #start { position: fixed; inset: 0; display: flex; flex-direction: column;
                        align-items: center; justify-content: center; z-index: 10;
                        background: #120c06; color: #e8c890; text-align: center;
@@ -61,7 +79,7 @@
     <div>⏱ <span id="clock">09:30</span> &nbsp; 🌵 <span id="wname">ЯСНО</span></div>
     <div>🌬 <span id="arrowbox"><span id="arrow">⬆</span></span> <span id="windv">0 км/ч</span></div>
 </div>
-<canvas id="mini" width="140" height="140" style="position: fixed; left: 14px; bottom: 64px;
+<canvas id="mini" width="280" height="280" style="position: fixed; left: 14px; bottom: 14px;
     border: 2px solid #402a10; box-shadow: 0 0 0 2px #000; z-index: 5; image-rendering: pixelated;"></canvas>
 <div class="hud" id="bottomright">
     WASD / стрелки — газ и руль · F — прыжок · SHIFT — БУСТ · CAPS LOCK — вес назад (бэкфлип) · ПРОБЕЛ — фронтфлип<br>
@@ -70,6 +88,28 @@
     X — подстроить направление камеры мышью, ещё раз — вернуть · Z — фиксация камеры (штатив)
 </div>
 <div id="popup"></div>
+
+<div id="menu">
+  <div id="menupanel">
+    <h2>УПРАВЛЕНИЕ</h2>
+    <div class="row"><span class="keys"><kbd>W</kbd><kbd>↑</kbd></span><span>газ</span></div>
+    <div class="row"><span class="keys"><kbd>S</kbd><kbd>↓</kbd></span><span>тормоз</span></div>
+    <div class="row"><span class="keys"><kbd>A</kbd><kbd>D</kbd><kbd>←</kbd><kbd>→</kbd></span><span>руль</span></div>
+    <div class="row"><span class="keys"><kbd>F</kbd></span><span>прыжок</span></div>
+    <div class="row"><span class="keys"><kbd>SHIFT</kbd></span><span>БУСТ (бак расходуется и восстанавливается)</span></div>
+    <div class="row"><span class="keys"><kbd>CAPS LOCK</kbd></span><span>вес назад — вилли / бэкфлип</span></div>
+    <div class="row"><span class="keys"><kbd>ПРОБЕЛ</kbd></span><span>вес вперёд — фронтфлип в воздухе</span></div>
+    <div class="row"><span class="keys"><kbd>C</kbd></span><span>камера: за спиной / дальше / кино</span></div>
+    <div class="row"><span class="keys"><kbd>колесо</kbd></span><span>зум камеры</span></div>
+    <div class="row"><span class="keys"><kbd>V</kbd><kbd>ПКМ</kbd></span><span>осмотреться (отпустил — вернулось)</span></div>
+    <div class="row"><span class="keys"><kbd>X</kbd></span><span>подстроить направление камеры мышью (повторно — вернуть)</span></div>
+    <div class="row"><span class="keys"><kbd>Z</kbd></span><span>зафиксировать камеру (штатив), мышь — наводить</span></div>
+    <div class="row"><span class="keys"><kbd>G</kbd></span><span>свободная камера (WASD, мышь, I/U)</span></div>
+    <div class="row"><span class="keys"><kbd>R</kbd></span><span>вернуться на старт</span></div>
+    <div class="hint">ESC — открыть / закрыть это меню; время в игре останавливается</div>
+    <div id="menuclose">ПРОДОЛЖИТЬ</div>
+  </div>
+</div>
 
 <div id="loading"><h2>ГЕНЕРАЦИЯ ПУСТЫНИ...</h2><p>дюны · скалы · каньон · кратер</p><p id="genprog">0%</p></div>
 <div id="start">

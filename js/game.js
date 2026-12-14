@@ -7,6 +7,7 @@ class Game {
         this.lastHud = 0;
         this.trickTimer = 0;
         this.cameraMode = 0;
+        this.paused = false;
         this.cineAng = 0;
         this.camDist = 5.6;
         this.camHeight = 2.6;
@@ -140,6 +141,12 @@ class Game {
             KeyV: 'look', KeyX: 'lookToggle', KeyG: 'freeCam', KeyZ: 'camLock',
         };
         window.addEventListener('keydown', (e) => {
+            if (e.code === 'Escape') {
+                // ESC: settings / controls menu, pauses the world
+                this._toggleMenu();
+                return;
+            }
+            if (this.paused) return;
             if (e.code === 'CapsLock') { this.keys.leanBack = e.getModifierState('CapsLock'); }
             const k = map[e.code];
             if (k) { e.preventDefault(); this.keys[k] = true; }
@@ -167,6 +174,22 @@ class Game {
             if (k) this.keys[k] = false;
         });
         window.addEventListener('blur', () => { this.keys = {}; });
+    }
+
+    _toggleMenu(force) {
+        const el = document.getElementById('menu');
+        if (!el) return;
+        this.paused = force === undefined ? !this.paused : force;
+        if (this.paused) {
+            el.classList.add('on');
+            this.keys = {};                 // no stuck throttle behind the menu
+            const mc = document.getElementById('menuclose');
+            if (mc) mc.onclick = () => this._toggleMenu(false);
+            el.onclick = (ev) => { if (ev.target === el) this._toggleMenu(false); };
+        } else {
+            el.classList.remove('on');
+            if (this.clock) this.clock.getDelta();   // swallow the paused time
+        }
     }
 
     _readInput() {
@@ -392,15 +415,22 @@ class Game {
         const cv = document.getElementById('mini');
         if (!cv) return;
         const ctx2 = cv.getContext('2d');
-        const S = 140;
-        if (!this._miniImg) this._miniImg = ctx2.createImageData(S, S);
+        const W = cv.width;            // on-screen map size (280)
+        const S = 140;                 // terrain sampling resolution (kept low:
+                                       // the map is upscaled with nearest filtering)
+        if (!this._miniImg) {
+            this._miniImg = ctx2.createImageData(S, S);
+            this._miniOff = document.createElement('canvas');
+            this._miniOff.width = S; this._miniOff.height = S;
+            this._miniOffCtx = this._miniOff.getContext('2d');
+        }
         const img = this._miniImg, data = img.data;
         const t = this.terrain, b = this.bike;
         const sky = this.sky;
         // ---- Mercator world map ------------------------------------------
         // Square map of the WHOLE planet: longitude across, Mercator latitude
         // up. The spin axis defines north, so the terminator and the night side
-        // are at their real place on the map instead of a local zoomed disc.
+        // are at their real place on the map.
         const spin = sky.spinAxis;
         const e1 = this._mk1 || (this._mk1 = new THREE.Vector3());
         const e2 = this._mk2 || (this._mk2 = new THREE.Vector3());
@@ -413,7 +443,7 @@ class Game {
         const myMax = Math.log(Math.tan(Math.PI / 4 + LATMAX / 2));
         const sunDir = sky.sunDir;
         for (let py = 0; py < S; py++) {
-            const v = (py / (S - 1)) * 2 - 1;          // -1 top .. +1 bottom
+            const v = (py / (S - 1)) * 2 - 1;
             const my = -v * myMax;
             const lat = 2 * Math.atan(Math.exp(my)) - Math.PI / 2;
             const cl = Math.cos(lat), sl = Math.sin(lat);
@@ -428,42 +458,44 @@ class Game {
                 let r = 214, gg = 164, bb2 = 96;
                 const salt = d.dot(t.dirSalt), bd = d.dot(t.dirBadland), mtn = d.dot(t.axisMount);
                 const dunes = Math.max(
-                    Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes1) - 0.45)) / 0.16, 2)),
-                    Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes2) + 0.3)) / 0.14, 2)));
+                    Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes1) - 0.45)) / 0.24, 2)),
+                    Math.exp(-Math.pow((Math.abs(d.dot(t.axisDunes2) + 0.3)) / 0.22, 2)));
                 if (salt > 0.965) { r = 235; gg = 226; bb2 = 205; }
                 else if (bd > 0.95) { const band = Math.floor(h / 14) % 2; r = band ? 158 : 199; gg = band ? 102 : 133; bb2 = band ? 77 : 97; }
                 else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
                 else if (h < -2) { r = 200; gg = 152; bb2 = 92; }
                 else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
                 let shade = 0.78 + Math.min(0.45, h / 260);
-                // day/night, from the same sun as the world
                 const lit = d.dot(sunDir);
                 const dayF = THREE.MathUtils.smoothstep(lit, -0.10, 0.14);
                 shade *= 0.24 + 0.76 * dayF;
                 data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;
-                if (Math.abs(lit) < 0.010) {           // terminator
+                if (Math.abs(lit) < 0.010) {
                     data[o] = 255; data[o + 1] = 208; data[o + 2] = 158;
                 }
             }
         }
-        ctx2.putImageData(img, 0, 0);
-        // ---- overlays ----------------------------------------------------
+        // upscale to the on-screen canvas with nearest filtering (pixel look)
+        this._miniOffCtx.putImageData(img, 0, 0);
+        ctx2.imageSmoothingEnabled = false;
+        ctx2.drawImage(this._miniOff, 0, 0, W, W);
+        // ---- overlays (in on-screen pixels) --------------------------------
         const px2 = [0, 0];
         const toMap = (dir, out) => {
             const la = Math.asin(THREE.MathUtils.clamp(dir.dot(spin), -1, 1));
             if (Math.abs(la) > LATMAX) return false;
-            const lmy = Math.log(Math.tan(Math.PI / 4 + la / 2)) / myMax;  // -1..1
+            const lmy = Math.log(Math.tan(Math.PI / 4 + la / 2)) / myMax;
             const lo = Math.atan2(dir.dot(e2), dir.dot(e1));
-            out[0] = (lo / Math.PI + 1) * 0.5 * (S - 1);
-            out[1] = (0.5 - lmy * 0.5) * (S - 1);
+            out[0] = (lo / Math.PI + 1) * 0.5 * (W - 1);
+            out[1] = (0.5 - lmy * 0.5) * (W - 1);
             return true;
         };
         // canyon ring
         ctx2.fillStyle = '#7a4a30';
         const n = t.axisCanyon, th = Math.cos(t.canyonTheta);
-        for (let k = 0; k < 160; k++) {
-            const a = k / 160 * Math.PI * 2;
+        for (let k = 0; k < 200; k++) {
+            const a = k / 200 * Math.PI * 2;
             const cd = this._mc.copy(n).multiplyScalar(th)
                 .addScaledVector(this._m1.crossVectors(n, e1).normalize(), Math.sin(th) * Math.cos(a))
                 .addScaledVector(this._m2.crossVectors(n, this._m1).normalize(), Math.sin(th) * Math.sin(a))
@@ -478,13 +510,13 @@ class Game {
             [t.dirBadland, '#c05830', 'Б'],
             [t.axisMount, '#9a8a78', 'Г'],
         ];
-        ctx2.font = 'bold 11px monospace';
+        ctx2.font = 'bold 15px monospace';
         for (const [lm, colr, ch] of marks) {
             if (!toMap(lm, px2)) continue;
             ctx2.fillStyle = colr;
-            ctx2.fillRect(px2[0] - 2, px2[1] - 2, 4, 4);
+            ctx2.fillRect(px2[0] - 3, px2[1] - 3, 6, 6);
             ctx2.fillStyle = '#000';
-            ctx2.fillText(ch, px2[0] + 3, px2[1] + 4);
+            ctx2.fillText(ch, px2[0] + 5, px2[1] + 5);
         }
         // bike marker, rotated by the heading relative to north
         const p = this._mp.copy(b.pos).normalize();
@@ -498,9 +530,9 @@ class Game {
             ctx2.rotate(ang);
             ctx2.fillStyle = '#ff8030';
             ctx2.beginPath();
-            ctx2.moveTo(0, -6);
-            ctx2.lineTo(-4, 4);
-            ctx2.lineTo(4, 4);
+            ctx2.moveTo(0, -8);
+            ctx2.lineTo(-5, 5);
+            ctx2.lineTo(5, 5);
             ctx2.closePath();
             ctx2.fill();
             ctx2.restore();
@@ -512,10 +544,9 @@ class Game {
                 ctx2.fillStyle = '#e8422a';
                 ctx2.strokeStyle = '#3a0e06';
                 ctx2.beginPath();
-                ctx2.arc(px2[0], px2[1], 4, 0, Math.PI * 2);
+                ctx2.arc(px2[0], px2[1], 5, 0, Math.PI * 2);
                 ctx2.fill();
                 ctx2.stroke();
-                // heading tick
                 const wh = this.worm.heading;
                 const mw1 = this._mw1 || (this._mw1 = new THREE.Vector3());
                 const mw2 = this._mw2 || (this._mw2 = new THREE.Vector3());
@@ -523,20 +554,33 @@ class Game {
                 const wp2 = [0, 0];
                 if (toMap(mw2.copy(wd).addScaledVector(wl, 120 / this.terrain.R).normalize(), wp2)) {
                     ctx2.strokeStyle = '#ff6a3a';
+                    ctx2.lineWidth = 2;
                     ctx2.beginPath();
                     ctx2.moveTo(px2[0], px2[1]);
                     ctx2.lineTo(wp2[0], wp2[1]);
                     ctx2.stroke();
+                    ctx2.lineWidth = 1;
                 }
             }
         }
-        // sun direction marker in the map corner
+        // sun marker in the map
         if (toMap(sunDir, px2)) {
             ctx2.fillStyle = '#ffe08a';
             ctx2.beginPath();
-            ctx2.arc(px2[0], px2[1], 3, 0, Math.PI * 2);
+            ctx2.arc(px2[0], px2[1], 5, 0, Math.PI * 2);
             ctx2.fill();
         }
+        // ---- time + weather, drawn ON the map --------------------------------
+        ctx2.font = 'bold 16px monospace';
+        ctx2.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx2.fillRect(4, 4, W - 8, 24);
+        ctx2.fillStyle = '#ffe9c8';
+        ctx2.fillText('⏱ ' + sky.clockString(), 10, 21);
+        const wname = this.weather.name();
+        ctx2.textAlign = 'right';
+        ctx2.fillStyle = this.weather.state === 'STORM' ? '#ffb060' : '#ffe9c8';
+        ctx2.fillText(wname, W - 10, 21);
+        ctx2.textAlign = 'left';
     }
 
     _updateHud() {
@@ -577,6 +621,10 @@ class Game {
         const loop = () => {
             requestAnimationFrame(loop);
             try {
+            if (this.paused) {
+                this.renderer.render(this.scene, this.camera);
+                return;
+            }
             let dt = Math.min(this.clock.getDelta(), 1 / 25);
             if (dt < 1e-4) dt = 1e-4;   // zero-interval frames break the physics
             this._readInput();
