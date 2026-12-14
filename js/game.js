@@ -448,7 +448,6 @@ class Game {
         const d = this._md;
         const LATMAX = 85 * Math.PI / 180;
         const myMax = Math.log(Math.tan(Math.PI / 4 + LATMAX / 2));
-        const sunDir = sky.sunDir;
         for (let py = 0; py < S; py++) {
             const v = (py / (S - 1)) * 2 - 1;
             const my = -v * myMax;
@@ -472,10 +471,9 @@ class Game {
                 else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
                 else if (h < -2) { r = 200; gg = 152; bb2 = 92; }
                 else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
-                let shade = 0.78 + Math.min(0.45, h / 260);
-                const lit = d.dot(sunDir);
-                const dayF = THREE.MathUtils.smoothstep(lit, -0.10, 0.14);
-                shade *= 0.24 + 0.76 * dayF;
+                // the map is a plain lit atlas: no day/night patch tied to the
+                // sun, so the terrain reads evenly at any time of day
+                const shade = 0.78 + Math.min(0.45, h / 260);
                 data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;
             }
