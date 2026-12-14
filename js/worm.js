@@ -146,49 +146,50 @@ class Worm {
 
         // ---- maw: circular mouth with concentric rings of crystal teeth and
         // three petal flaps that open when the worm breaks the surface -------
+        // Local frame: z = 0 is the RIM PLANE (front face of the head), +z is
+        // forward. The throat recesses into the head (-z); nothing sticks out
+        // in front of the nose ring (the old layout put the ring past the cap).
         const mawMat = new THREE.MeshBasicMaterial({ color: 0x1a0e0a });
         const throatMat = new THREE.MeshLambertMaterial({ color: 0x3a2018 });
         const toothMat = new THREE.MeshLambertMaterial({ color: 0xe8dcc2 });
         const lipMat = new THREE.MeshLambertMaterial({ color: 0x8a6a48 });
         const R0 = this.radius;
         this.mawGroup = new THREE.Group();
-        // throat: a dark funnel going inside the head
-        const throat = new THREE.Mesh(new THREE.CylinderGeometry(R0 * 0.86, R0 * 0.30, R0 * 0.95, 14, 1, true), throatMat);
+        // throat funnel going back inside the head
+        const throat = new THREE.Mesh(new THREE.CylinderGeometry(R0 * 0.86, R0 * 0.30, R0 * 0.7, 14, 1, true), throatMat);
         throat.rotation.x = -Math.PI / 2;
-        throat.position.z = R0 * 0.06;
+        throat.position.z = -R0 * 0.34;
         this.mawGroup.add(throat);
-        const disc = new THREE.Mesh(new THREE.CircleGeometry(R0 * 0.42, 14), mawMat);
-        disc.position.z = -R0 * 0.34;
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(R0 * 0.34, 14), mawMat);
+        disc.position.z = -R0 * 0.68;
         this.mawGroup.add(disc);
-        // two concentric rings of teeth, pointing inward toward the throat
+        // two concentric rings of teeth at the rim, tips pointing inward/forward
         const addTeeth = (count, ringR, len, thick, phase) => {
             for (let i = 0; i < count; i++) {
                 const a = (i / count) * Math.PI * 2 + phase;
                 const th = new THREE.Mesh(new THREE.ConeGeometry(thick, len, 5), toothMat);
-                th.position.set(Math.cos(a) * ringR, Math.sin(a) * ringR, R0 * 0.20);
+                th.position.set(Math.cos(a) * ringR, Math.sin(a) * ringR, -R0 * 0.10);
                 th.rotation.x = Math.PI / 2;
-                // tilt the tips slightly toward the centre (crystal fangs)
-                th.rotation.z = Math.cos(a) * 0.0;
-                th.rotateOnWorldAxis(new THREE.Vector3(-Math.sin(a), Math.cos(a), 0), 0.35);
-                th.rotateOnWorldAxis(new THREE.Vector3(Math.cos(a), Math.sin(a), 0), -0.35);
+                th.rotateOnWorldAxis(new THREE.Vector3(-Math.sin(a), Math.cos(a), 0), 0.45);
+                th.rotateOnWorldAxis(new THREE.Vector3(Math.cos(a), Math.sin(a), 0), -0.20);
                 this.mawGroup.add(th);
             }
         };
-        addTeeth(14, R0 * 0.74, R0 * 0.40, R0 * 0.085, 0);
-        addTeeth(10, R0 * 0.46, R0 * 0.32, R0 * 0.070, 0.4);
-        // lips: a raised ring around the maw, nearly the full head radius
+        addTeeth(14, R0 * 0.76, R0 * 0.42, R0 * 0.085, 0);
+        addTeeth(10, R0 * 0.46, R0 * 0.34, R0 * 0.070, 0.4);
+        // lips: the raised rim ring itself (z = 0)
         const lip = new THREE.Mesh(new THREE.TorusGeometry(R0 * 0.88, R0 * 0.11, 6, 16), lipMat);
-        lip.position.z = R0 * 0.10;
+        lip.position.z = 0;
         this.mawGroup.add(lip);
         // three petal flaps (open while erupting)
         this._petals = [];
         for (let i = 0; i < 3; i++) {
             const a = i / 3 * Math.PI * 2 + Math.PI / 6;
             const pivot = new THREE.Group();
-            pivot.position.set(Math.cos(a) * R0 * 0.88, Math.sin(a) * R0 * 0.88, R0 * 0.06);
+            pivot.position.set(Math.cos(a) * R0 * 0.88, Math.sin(a) * R0 * 0.88, 0);
             const petal = new THREE.Mesh(new THREE.ConeGeometry(R0 * 0.52, R0 * 0.9, 4), lipMat);
             petal.rotation.x = Math.PI / 2;
-            petal.position.z = R0 * 0.40;
+            petal.position.z = R0 * 0.30;
             petal.scale.set(1, 1, 0.35);
             pivot.add(petal);
             // pivot axis: tangent around the mouth
@@ -434,7 +435,7 @@ class Worm {
         const t0 = this._tan.copy(pts[0]).sub(pts[1]);
         if (t0.lengthSq() < 1e-10) t0.set(0, 0, 1);
         t0.normalize();
-        const hcap = this._v3.copy(pts[0]).addScaledVector(t0, this._segRadius(0) * 0.55);
+        const hcap = this._v3.copy(pts[0]).addScaledVector(t0, this._segRadius(0) * 0.04);
         pos[hc] = hcap.x; pos[hc + 1] = hcap.y; pos[hc + 2] = hcap.z;
 
         geo.attributes.position.needsUpdate = true;
@@ -451,9 +452,8 @@ class Worm {
                 pv.quaternion.setFromAxisAngle(pv.userData.axis, -ang);
             }
         }
-        // maw sits on the head, aligned with the head ring frame (right-handed
-        // basis: side x up = tangent)
-        this.mawGroup.position.copy(hcap);
+        // maw rim sits just in front of the head's front ring
+        this.mawGroup.position.copy(hcap).addScaledVector(t0, this._segRadius(0) * 0.03);
         this._m.makeBasis(this._hSide, this._hUp, this._hTan);
         this.mawGroup.quaternion.setFromRotationMatrix(this._m);
     }
