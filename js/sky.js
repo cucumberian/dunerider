@@ -119,29 +119,58 @@ vec3 atmosphere(vec3 r, vec3 r0, vec3 pSun, float iSun, float rPlanet, float rAt
 // advect a cheap 3D value-noise field, several storm ovals twist the band
 // lookup around their centres (domain warp) and paint a spiralling core.
 // No canvas redraws, no texture uploads — only a handful of uniforms/frame.
+// PS1-style output: 15-bit colour (5 bits per channel) with a 4x4 ordered
+// dither, exactly the kind of banding the console's framebuffer produced
+const PSX_GLSL = `
+float bayer4(vec2 c) {
+    vec2 p = floor(mod(c, 4.0));
+    float x0 = mod(p.x, 2.0), y0 = mod(p.y, 2.0);
+    float x1 = floor(p.x * 0.5), y1 = floor(p.y * 0.5);
+    float m0 = 2.0 * x0 + 3.0 * y0 - 4.0 * x0 * y0;
+    float m1 = 2.0 * x1 + 3.0 * y1 - 4.0 * x1 * y1;
+    return (4.0 * m1 + m0 + 0.5) / 16.0;
+}
+vec3 psxColor(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    c += (bayer4(gl_FragCoord.xy) - 0.5) / 31.0;
+    return floor(clamp(c, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
+}
+`;
+
 const GIANT_VERT = `
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uAmb;
 varying vec3 vObj;
 varying vec3 vN;
 varying vec3 vW;
+varying vec3 vLit;
+varying float vMu;
 void main() {
     vObj = normalize(position);
-    vN = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
+    vec3 nW = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
+    vN = nW;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vW = wp.xyz;
+    // PS1 Gouraud lighting: the sun term is evaluated per vertex and
+    // interpolated over the low-poly sphere instead of per pixel
+    float mu = dot(nW, uSunDir);
+    float lam = pow(clamp(mu * 0.5 + 0.5, 0.0, 1.0), 2.4);
+    vMu = mu;
+    vLit = uSunCol * (0.22 * max(mu, 0.0) + 0.78 * lam) + uAmb;
     gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
 
 const GIANT_FRAG = `
 uniform float uTime;
-uniform vec3 uSunDir;
-uniform vec3 uSunCol;
-uniform vec3 uAmb;
 uniform vec3 uEmissive;
 varying vec3 vObj;
 varying vec3 vN;
 varying vec3 vW;
-
+varying vec3 vLit;
+varying float vMu;
+${PSX_GLSL}
 float hash31(vec3 p) {
     p = fract(p * 0.1031);
     p += dot(p, p.yzx + 33.33);
@@ -186,8 +215,6 @@ void vortexPaint(inout vec3 col, vec3 p, vec3 d, float size, float aspect,
     float sp = sin(r * 15.0 - swirl * 0.8 * atan(lc.y, lc.x) - t * 1.2 + phase);
     col = mix(col, tint * (0.84 + 0.16 * sp), core * 0.74);
     col = mix(col, eye, (1.0 - smoothstep(0.0, 0.30, r)) * 0.55);
-    float collar = smoothstep(0.62, 0.84, r) * (1.0 - smoothstep(0.92, 1.15, r));
-    col *= 1.0 - 0.26 * collar;
 }
 
 // storm centres on the unit sphere (lat/lon baked in object space)
@@ -197,7 +224,19 @@ const vec3 V3D = vec3(-0.848, -0.139,  0.510);   // small brown oval, ~8S
 const vec3 V4D = vec3( 0.448, -0.559,  0.698);   // white oval, ~34S
 
 void main() {
-    vec3 p = normalize(vObj);
+    // PS1-style 128x64 equirect texture: the weather is evaluated only at
+    // texel centres (nearest-neighbour), so the atmosphere is a chunky
+    // low-res sprite map instead of a smooth shader gradient.
+    const float PI2 = 6.2831853;
+    vec3 p0 = normalize(vObj);
+    float lon0 = atan(p0.z, p0.x);
+    float lat0 = asin(clamp(p0.y, -1.0, 1.0));
+    vec2 tuv = vec2(lon0 / PI2 + 0.5, lat0 / 3.14159265 + 0.5);
+    tuv = (floor(tuv * vec2(128.0, 64.0)) + 0.5) / vec2(128.0, 64.0);
+    float lon = (tuv.x - 0.5) * PI2;
+    float lat = (tuv.y - 0.5) * 3.14159265;
+    float cl = cos(lat);
+    vec3 p = vec3(cl * cos(lon), sin(lat), cl * sin(lon));
     vec3 q = p;
     q = vortexWarp(q, V1D, 0.32, 1.9,  2.3, 0.0, uTime);
     q = vortexWarp(q, V2D, 0.13, 1.6, -2.0, 1.7, uTime);
@@ -234,16 +273,13 @@ void main() {
 
     vec3 N = normalize(vN);
     vec3 V = normalize(cameraPosition - vW);
-    float mu = dot(N, uSunDir);
-    float lam = pow(clamp(mu * 0.5 + 0.5, 0.0, 1.0), 2.4);
-    float dayS = smoothstep(-0.10, 0.45, mu);
-    vec3 lit = uSunCol * (0.22 * max(mu, 0.0) + 0.78 * lam) + uAmb;
+    float dayS = smoothstep(-0.10, 0.45, vMu);
     // limb haze: light scattering through the top of the atmosphere
     float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
     col += vec3(0.70, 0.52, 0.32) * rim * (0.35 + 0.65 * dayS);
     float facing = clamp(dot(N, V), 0.0, 1.0);
-    col = col * lit * (0.72 + 0.28 * facing) + uEmissive * col;
-    gl_FragColor = vec4(col, 1.0);
+    col = col * vLit * (0.72 + 0.28 * facing) + uEmissive * col;
+    gl_FragColor = vec4(psxColor(col), 1.0);
 }
 `;
 
@@ -271,7 +307,7 @@ uniform float uPlanetR;
 varying vec3 vL;
 varying vec3 vW;
 varying vec3 vN;
-
+${PSX_GLSL}
 float hash31(vec3 p) {
     p = fract(p * 0.1031);
     p += dot(p, p.yzx + 33.33);
@@ -289,9 +325,17 @@ float vnoise(vec3 p) {
 }
 
 void main() {
+    // PS1-style 96x256 polar ring texture: snap radius and azimuth to texel
+    // centres so gaps, ringlets and spokes become chunky nearest-filtered
+    // pixels instead of smooth procedural gradients.
+    const float PI2 = 6.2831853;
     float r = length(vL.xz);
-    float x = clamp((r - 3460.0) / 1160.0, 0.0, 1.0);
-    float ang = atan(vL.z, vL.x);
+    float rx = clamp((r - 3460.0) / 1160.0, 0.0, 1.0);
+    float x = (floor(rx * 96.0) + 0.5) / 96.0;
+    float au = atan(vL.z, vL.x) / PI2 + 0.5;
+    float ai = mod(floor(au * 256.0), 256.0);
+    float ang = ((ai + 0.5) / 256.0 - 0.5) * PI2;
+    float rq = 3460.0 + x * 1160.0;
 
     // radial ring structure: faint C, dense B, Cassini division, A + Encke
     float dens = 0.0;
@@ -318,16 +362,18 @@ void main() {
             * smoothstep(0.05, 0.2, x) * (1.0 - smoothstep(0.9, 0.98, x));
 
     // spokes: radial streaks that orbit at the local Keplerian speed
-    float sa = ang - uTime * 0.30 * pow(3460.0 / max(r, 3500.0), 1.5);
+    float sa = ang - uTime * 0.30 * pow(3460.0 / max(rq, 3500.0), 1.5);
     float spoke = 0.0;
     if (x > 0.34 && x < 0.88) {
-        float sn = vnoise(vec3(sa * 2.2, x * 5.0, uTime * 0.05));
+        // periodic in azimuth so the texel strip wraps without a seam
+        float sn = vnoise(vec3(cos(sa) * 2.6, sin(sa) * 2.6, x * 5.0 + uTime * 0.05));
         spoke = smoothstep(0.58, 0.82, sn) * smoothstep(0.34, 0.42, x)
                 * (1.0 - smoothstep(0.72, 0.86, x));
         dens += spoke * 0.42;
     }
     float alpha = clamp(dens, 0.0, 1.0) * 0.90;
-    if (alpha < 0.012) discard;
+    alpha = floor(alpha * 15.0 + 0.5) / 15.0;   // stepped PS1-alpha
+    if (alpha < 0.03) discard;
 
     vec3 cIn  = vec3(0.50, 0.42, 0.34);
     vec3 cMid = vec3(0.90, 0.80, 0.62);
@@ -354,7 +400,7 @@ void main() {
         shadow = mix(0.05, 1.0, smoothstep(uPlanetR * 0.97, uPlanetR * 1.04, perp));
     }
     vec3 outCol = col * uSunCol * lit * shadow + uRingEm * col * (0.35 + 0.65 * shadow);
-    gl_FragColor = vec4(outCol, alpha);
+    gl_FragColor = vec4(psxColor(outCol), alpha);
 }
 `;
 
@@ -453,7 +499,7 @@ class Sky {
             fragmentShader: GIANT_FRAG,
             fog: false,
         });
-        this.giant = new THREE.Mesh(new THREE.SphereGeometry(3400, 24, 16), this.giantMat);
+        this.giant = new THREE.Mesh(new THREE.SphereGeometry(3400, 18, 12), this.giantMat);
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 

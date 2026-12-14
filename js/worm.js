@@ -45,7 +45,8 @@ class Worm {
         this.speed = 15;
         this.waypoint = null;
         this.legTimer = 0;
-        this.eruptTimer = 24;
+        this.maxTurn = 0.14;      // rad/s: a 380 m worm makes wide arcs, no U-turns
+        this.eruptTimer = 45;
         this.eruptT = -1;
         this.eruptLift = 0;         // metres the head is raised during a blow
         this.eruptDir = new THREE.Vector3();
@@ -233,7 +234,7 @@ class Worm {
                 to.normalize();
                 const bearing = Math.atan2(to.dot(this.side), to.dot(this.heading));
                 if (d > 1500) az = THREE.MathUtils.clamp(bearing, -1.2, 1.2);
-                else if (d < 340) az = THREE.MathUtils.clamp(bearing > 0 ? bearing - 2.2 : bearing + 2.2, -2.2, 2.2);
+                else if (d < 340) az = THREE.MathUtils.clamp(bearing > 0 ? bearing - 1.2 : bearing + 1.2, -1.2, 1.2);
             }
         }
         const turn = this.heading.clone().applyAxisAngle(this.dir, az).normalize();
@@ -290,7 +291,10 @@ class Worm {
         if (toWp.lengthSq() > 1e-8) {
             toWp.normalize();
             const bearing = Math.atan2(toWp.dot(this.side), toWp.dot(this.heading));
-            this.heading.applyAxisAngle(this.dir, THREE.MathUtils.clamp(bearing, -1, 1) * 0.9 * dt);
+            // a giant worm cannot pivot on the spot: cap the yaw rate
+            const want = THREE.MathUtils.clamp(bearing, -1, 1) * 0.9;
+            const turn = THREE.MathUtils.clamp(want, -this.maxTurn, this.maxTurn);
+            this.heading.applyAxisAngle(this.dir, turn * dt);
         }
 
         // depth / surface transition
@@ -308,7 +312,7 @@ class Worm {
         this._pushTrail();
 
         const distWp = Math.acos(THREE.MathUtils.clamp(this.dir.dot(wp), -1, 1)) * R;
-        if (distWp < 25 || this.legTimer > 90) this._pickWaypoint(bikeDir);
+        if (distWp < 30 || this.legTimer > 140) this._pickWaypoint(bikeDir);
 
         // ---- deform the sand (different trace per mode) ----------------------
         const sb = this.surfaceBlend;
@@ -316,11 +320,14 @@ class Worm {
         const k = step / (2.6 * Rw);
         // deep: a travelling hump only · shallow: hump + growing dip ·
         // surface: a real trench (center goes BELOW the old surface) + berms
-        const ridgeA = 2.4 - 1.5 * sb;       // travelling hump over the body
-        const furrowD = 3.2 * sb;            // trench once it is near the surface
-        const bermA = 2.4 * sb;
-        const wakeA = 1.0 - 0.4 * sb;        // sand settling back behind it
-        this.terrain.deformSand(this.dir, 2.2 * Rw, (ox, oy, oz, ang) => {
+        // big, readable wake: a 5-7 m trench with 4-5 m berms where it crawls
+        // near the surface, and a broad 3.5 m hump + 2 m ditch even when it is
+        // fully buried, so you can always see WHERE it went
+        const ridgeA = 3.6 - 2.2 * sb;       // travelling hump over the body
+        const furrowD = 6.4 * sb;            // trench once it is near the surface
+        const bermA = 4.6 * sb;
+        const wakeA = 2.0 - 0.6 * sb;        // sand settling back behind it
+        this.terrain.deformSand(this.dir, 2.9 * Rw, (ox, oy, oz, ang) => {
             const along = ox * hd.x + oy * hd.y + oz * hd.z;
             const lat = ox * sd.x + oy * sd.y + oz * sd.z;
             const al = Math.abs(lat);
@@ -329,11 +336,11 @@ class Worm {
             let dh = ridgeA * Math.exp(-(q * q) / 1.6);
             // wake: a shallow depression trailing ~1.2 body radii behind the
             // hump, so even fully buried the worm visibly churns the surface
-            dh -= wakeA * Math.exp(-(q * q) / 1.5)
-                * Math.exp(-Math.pow((along + 1.15 * Rw) / (0.8 * Rw), 2));
+            dh -= wakeA * Math.exp(-(q * q) / 2.2)
+                * Math.exp(-Math.pow((along + 1.05 * Rw) / (0.9 * Rw), 2));
             if (sb > 0.02) {
-                if (q < 0.62) dh -= furrowD * (1 - (q / 0.62) * (q / 0.62));
-                else if (q < 1.6) dh += bermA * Math.exp(-Math.pow((q - 1.0) / 0.34, 2));
+                if (q < 0.70) dh -= furrowD * (1 - (q / 0.70) * (q / 0.70));
+                else if (q < 1.8) dh += bermA * Math.exp(-Math.pow((q - 1.15) / 0.40, 2));
             }
             return dh * fade * k;
         });
@@ -510,11 +517,11 @@ class Worm {
         if (T >= dur) {
             this.eruptT = -1;
             this.eruptLift = 0;
-            this.eruptTimer = 22 + Math.random() * 22;
+            this.eruptTimer = 55 + Math.random() * 50;
             this.dir.copy(d);
             this.depth = base;
             this.trail[0].depth = base;
-            this.heading.applyAxisAngle(this.dir, Math.PI * (0.6 + Math.random() * 0.8)).normalize();
+            // keep the current heading — the steering will curve it gradually
             this.speed = 15;
             this._pickWaypoint(null);
         }
