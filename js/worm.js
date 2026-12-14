@@ -100,9 +100,9 @@ class Worm {
         // (rings around the trail spline, shared vertices -> smooth surface,
         // no separate ball joints). Vertex colours darken alternate rings for
         // the segmented look.
-        const N = this.segCount, RG = 8;
+        const N = this.segCount, RG = 8, TEX = 2;   // TEX extra rings taper the tail to a point
         this._RG = RG;
-        this._vCount = N * RG + 2;                // + head cap centre + tail cap centre
+        this._vCount = N * RG + 2 + TEX * RG;     // + head cap + tail tip + tail taper rings
         const pos = new Float32Array(this._vCount * 3);
         const col = new Float32Array(this._vCount * 3);
         const idx = [];
@@ -115,10 +115,19 @@ class Worm {
         }
         const headC = N * RG;
         for (let j = 0; j < RG; j++) idx.push(headC, (j + 1) % RG, j);
-        // close the tail too: without this cap the tube ended in an open
-        // stump and you could see straight into the hollow body from behind
-        const tailC = N * RG + 1, tb = (N - 1) * RG;
-        for (let j = 0; j < RG; j++) idx.push(tailC, tb + j, tb + ((j + 1) % RG));
+        // tail: two shrinking rings beyond the last body ring + a tip vertex.
+        // Without this the tube ended in a flat, open-looking stump.
+        const tailC = N * RG + 1, extBase = N * RG + 2, tb = (N - 1) * RG;
+        for (let e = 0; e < TEX; e++) {
+            const eb = extBase + e * RG, pb = e === 0 ? tb : extBase + (e - 1) * RG;
+            for (let j = 0; j < RG; j++) {
+                const a = pb + j, b = pb + ((j + 1) % RG);
+                const c = eb + j, d = eb + ((j + 1) % RG);
+                idx.push(a, c, b, b, c, d);
+            }
+        }
+        const lastTailB = extBase + (TEX - 1) * RG;
+        for (let j = 0; j < RG; j++) idx.push(tailC, lastTailB + j, lastTailB + ((j + 1) % RG));
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
         g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -154,6 +163,13 @@ class Worm {
                 uvs[o] = j / RG; uvs[o + 1] = (k / (N - 1)) * 4;
             }
         }
+        for (let e = 0; e < TEX; e++) {
+            for (let j = 0; j < RG; j++) {
+                const o = (extBase + e * RG + j) * 2;
+                uvs[o] = j / RG; uvs[o + 1] = 4 + 0.55 * (e + 1);
+            }
+        }
+        uvs[tailC * 2] = 0.5; uvs[tailC * 2 + 1] = 4 + 0.55 * (TEX + 1);
         g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
         const mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
         this.bodyMesh = new THREE.Mesh(g, mat);
@@ -515,22 +531,41 @@ class Worm {
         t0.normalize();
         const hcap = this._v3.copy(pts[0]).addScaledVector(t0, this._segRadius(0) * 0.04);
         pos[hc] = hcap.x; pos[hc + 1] = hcap.y; pos[hc + 2] = hcap.z;
-        // tail cap vertex: rounded end tapering back along the body tangent
-        const tc = (N * RG + 1) * 3;
+        // tail: two tapering rings + a tip vertex along the body tangent.
+        // NOTE: use _v/_upV/_sideV, NOT _v3 — hcap is an alias of _v3 and is
+        // still needed below for the maw position.
         const tailR = this._segRadius(N - 1);
-        // NOTE: use _v/_v2, NOT _v3 — hcap is an alias of _v3 and is still
-        // needed below for the maw position. Overwriting it shoved the maw to
-        // the tail and, with the same-vector t1 alias, stretched the tail cap
-        // vertex to ~7 planet radii (a spike into the sky).
         const t1 = this._v.copy(pts[N - 1]).sub(pts[N - 2]);
         if (t1.lengthSq() < 1e-10) t1.copy(t0);
         t1.normalize();
-        const tcap = this._v2.copy(pts[N - 1]).addScaledVector(t1, tailR * 0.55);
-        pos[tc] = tcap.x; pos[tc + 1] = tcap.y; pos[tc + 2] = tcap.z;
-        const uvc = geo.attributes.uv.array;
-        uvc[(N * RG + 1) * 2] = 0.5;
-        uvc[(N * RG + 1) * 2 + 1] = 4.0;
-        geo.attributes.uv.needsUpdate = true;
+        const tailUp = this._upV.copy(pts[N - 1]).normalize();
+        tailUp.addScaledVector(t1, -tailUp.dot(t1));
+        if (tailUp.lengthSq() < 1e-6) tailUp.set(1, 0, 0).addScaledVector(t1, -t1.x);
+        tailUp.normalize();
+        const tailSide = this._sideV.crossVectors(t1, tailUp).normalize();
+        const EXT_D = [1.05, 2.20], EXT_R = [0.66, 0.32];
+        for (let e = 0; e < EXT_D.length; e++) {
+            const eb = (N * RG + 2 + e * RG) * 3;
+            const dist = tailR * EXT_D[e], rr0 = tailR * EXT_R[e];
+            const cx = pts[N - 1].x + t1.x * dist;
+            const cy = pts[N - 1].y + t1.y * dist;
+            const cz = pts[N - 1].z + t1.z * dist;
+            for (let j = 0; j < RG; j++) {
+                const a = (j / RG) * Math.PI * 2;
+                const ca = Math.cos(a), sa = Math.sin(a);
+                const speck = 0.9 + 0.2 * Math.abs(Math.sin((N + e) * 12.9898 + j * 78.233));
+                const rr = rr0 * speck;
+                const o = eb + j * 3;
+                pos[o] = cx + (tailSide.x * ca + tailUp.x * sa) * rr;
+                pos[o + 1] = cy + (tailSide.y * ca + tailUp.y * sa) * rr;
+                pos[o + 2] = cz + (tailSide.z * ca + tailUp.z * sa) * rr;
+            }
+        }
+        const tc = (N * RG + 1) * 3;
+        const tlen = tailR * 3.30;
+        pos[tc] = pts[N - 1].x + t1.x * tlen;
+        pos[tc + 1] = pts[N - 1].y + t1.y * tlen;
+        pos[tc + 2] = pts[N - 1].z + t1.z * tlen;
 
         geo.attributes.position.needsUpdate = true;
         geo.computeVertexNormals();
