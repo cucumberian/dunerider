@@ -173,7 +173,7 @@ class Game {
 
         if (this.cameraMode === 4) {
             // free fly camera
-            const f = this.freeCam;
+            const f = this.freeCam, K = this.keys;
             const dir = new THREE.Vector3(
                 Math.cos(f.pitch) * Math.sin(f.yaw), Math.sin(f.pitch),
                 Math.cos(f.pitch) * Math.cos(f.yaw));
