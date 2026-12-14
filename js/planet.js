@@ -389,8 +389,8 @@ class Planet {
 
     // tiers: [columns per chunk side, radial voxel size]
     _tiers = [
-        { cols: 64, vs: 0.25 },   // near: fine blocks around the bike
-        { cols: 24, vs: 1.0 },    // mid ring
+        { cols: 48, vs: 0.25 },   // near: fine blocks around the bike
+        { cols: 16, vs: 1.0 },    // mid ring
     ];
     _tierDist = [170, 800];
 
@@ -428,20 +428,26 @@ class Planet {
         const pos = g.attributes.position.array, nor = g.attributes.normal.array;
         const col = g.attributes.color.array, uv = g.attributes.uv.array;
         const W = cols + 2;
-        const rad = new Float32Array(W * W);
-        const dX = new Float32Array(W * W), dY = new Float32Array(W * W), dZ = new Float32Array(W * W);
-        for (let j = 0; j < W; j++) {
-            const fv = v0 + (j - 0.5) * stV;
-            const bx = ax + vx * fv, by = ay + vy * fv, bz = az + vz * fv;
-            for (let i = 0; i < W; i++) {
-                const fu = u0 + (i - 0.5) * stU;
-                let px = bx + ux * fu, py = by + uy * fu, pz = bz + uz * fu;
-                const il = 1 / Math.sqrt(px * px + py * py + pz * pz);
-                px *= il; py *= il; pz *= il;
-                const k = j * W + i;
-                rad[k] = Math.round(this._rawRadiusDir(px, py, pz) / vs) * vs;
-                dX[k] = px; dY[k] = py; dZ[k] = pz;
+        let dX = u.dX, dY = u.dY, dZ = u.dZ;
+        if (!dX) {
+            dX = u.dX = new Float32Array(W * W);
+            dY = u.dY = new Float32Array(W * W);
+            dZ = u.dZ = new Float32Array(W * W);
+            for (let j = 0; j < W; j++) {
+                const fv = v0 + (j - 0.5) * stV;
+                const bx = ax + vx * fv, by = ay + vy * fv, bz = az + vz * fv;
+                for (let i = 0; i < W; i++) {
+                    const fu = u0 + (i - 0.5) * stU;
+                    let px = bx + ux * fu, py = by + uy * fu, pz = bz + uz * fu;
+                    const il = 1 / Math.sqrt(px * px + py * py + pz * pz);
+                    const k = j * W + i;
+                    dX[k] = px * il; dY[k] = py * il; dZ[k] = pz * il;
+                }
             }
+        }
+        const rad = new Float32Array(W * W);
+        for (let k = 0; k < W * W; k++) {
+            rad[k] = Math.round(this._rawRadiusDir(dX[k], dY[k], dZ[k]) / vs) * vs;
         }
         const N2 = this.noise;
         const saltCos = this.dirSalt.x * 0 + Math.cos(0.26);   // threshold
@@ -615,7 +621,7 @@ class Planet {
         const bf = this._faceOf(bd);
         const uvf = this._faceUV(bd, bf);
         const bcx = (uvf[0] * 0.5 + 0.5) * (this.N - 1), bcy = (uvf[1] * 0.5 + 0.5) * (this.N - 1);
-        const W = 14;   // cells (~55 m)
+        const W = 10;   // cells (~40 m)
         const i0 = Math.max(0, Math.floor(bcx) - W), i1 = Math.min(this.N - 1, Math.ceil(bcx) + W);
         const j0 = Math.max(0, Math.floor(bcy) - W), j1 = Math.min(this.N - 1, Math.ceil(bcy) + W);
         const H = this.heights[bf], D = this.delta[bf];

@@ -166,14 +166,14 @@ class Sky {
         this._sunI = 1;
         // color keyframes over the day
         this.stops = [
-            { h: 0,    sky: 0x070a16, fog: 0x0a0d18, sun: 0x223044, sunI: 0, amb: 0.10 },
-            { h: 5,    sky: 0x141a30, fog: 0x161a2c, sun: 0x30405c, sunI: 0, amb: 0.14 },
-            { h: 6.5,  sky: 0x6a5a8c, fog: 0x9a5a3c, sun: 0xff9a50, sunI: 0.45, amb: 0.28 },
-            { h: 8,    sky: 0x9ec2e8, fog: 0xd8a868, sun: 0xffd9a0, sunI: 0.95, amb: 0.5 },
-            { h: 13,   sky: 0xa8cdf0, fog: 0xe0b47c, sun: 0xfff2dc, sunI: 1.15, amb: 0.55 },
-            { h: 17.5, sky: 0xa8927e, fog: 0xd89058, sun: 0xffb060, sunI: 0.85, amb: 0.45 },
-            { h: 19,   sky: 0x7a4a58, fog: 0x8a4a34, sun: 0xff7a38, sunI: 0.4, amb: 0.28 },
-            { h: 20.5, sky: 0x1a1834, fog: 0x141020, sun: 0x30405c, sunI: 0, amb: 0.14 },
+            { h: 0,    sky: 0x02030a, fog: 0x0a0d18, sun: 0x223044, sunI: 0, amb: 0.10 },
+            { h: 5,    sky: 0x05060e, fog: 0x12141f, sun: 0x30405c, sunI: 0, amb: 0.14 },
+            { h: 6.5,  sky: 0x0a0810, fog: 0x6a3c28, sun: 0xff9a50, sunI: 0.5, amb: 0.28 },
+            { h: 8,    sky: 0x060810, fog: 0x8a5c34, sun: 0xffd9a0, sunI: 1.05, amb: 0.45 },
+            { h: 13,   sky: 0x04060c, fog: 0x906038, sun: 0xfff2dc, sunI: 1.2, amb: 0.5 },
+            { h: 17.5, sky: 0x080610, fog: 0x7a4c30, sun: 0xffb060, sunI: 0.9, amb: 0.45 },
+            { h: 19,   sky: 0x050408, fog: 0x4a281c, sun: 0xff7a38, sunI: 0.4, amb: 0.28 },
+            { h: 20.5, sky: 0x03040a, fog: 0x0e0c16, sun: 0x30405c, sunI: 0, amb: 0.14 },
             { h: 24,   sky: 0x070a16, fog: 0x0b1020, sun: 0x223044, sunI: 0, amb: 0.10 },
         ];
         this._c = { sky: new THREE.Color(), fog: new THREE.Color(), sun: new THREE.Color() };
@@ -377,12 +377,12 @@ class Sky {
         const skyCol = this._c.sky.clone().lerp(new THREE.Color(0xb06030), storm * 0.85);
         this.fog.color.copy(fogCol);
         this.scene.background.copy(skyCol);
-        const baseFar = 750 * (1 - storm * 0.75) * (1 - weather.hazeFactor * 0.35);
+        const baseFar = 620 * (1 - storm * 0.75) * (1 - weather.hazeFactor * 0.35);
         this.fog.near = 40 + storm * 6;
         this.fog.far = Math.max(70, baseFar);
         this.fog.near = Math.min(this.fog.near, this.fog.far * 0.4);
 
-        this.stars.material.opacity = Math.max(0, this.nightFactor - storm * 0.8) * 0.9;
+        this.stars.material.opacity = Math.max(0.55, this.nightFactor - storm * 0.4);
     }
 
     updateVisuals(camera) {
