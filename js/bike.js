@@ -33,6 +33,8 @@ class Bike {
         this.speedKmh = 0;
         this._gp = 0;                 // smoothed target pitch (kills voxel-step noise)
         this._tv = new THREE.Vector3();
+        this._tv2 = new THREE.Vector3();
+        this._slopeF = 0;
         this._lastRight = new THREE.Vector3(1, 0, 0);
         this._lastFwd = new THREE.Vector3(0, 0, 1);
         this.stuckTime = 0;
@@ -199,13 +201,22 @@ class Bike {
         const anyContact = contacts > 0;
         if (anyContact) this.groundTime = 0.3; else this.groundTime -= h;
 
-        // align up axis: low-passed blend of radial and surface normal,
-        // so ripple noise doesn't jerk the bike off the radial
+        // stance: surface normal built from REAL heights under 4 probe points
+        // (front/rear along heading, left/right across) — voxel steps included
         if (contacts === 2 && this.vel.dot(this.up) < 1) {
-            terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n);
+            const rad = T.n0.copy(this.pos).normalize();
+            const pr = this._tv.copy(rad);
+            const sF = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(fwdFlat, 1.2).normalize());
+            const sB = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(fwdFlat, -1.2).normalize());
+            const rgt = T.right;
+            const sR = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(rgt, 0.8).normalize());
+            const sL = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(rgt, -0.8).normalize());
+            const slopeF = (sF - sB) / 2.4, slopeR = (sR - sL) / 1.6;
+            this._slopeF += ((Math.abs(slopeF) > Math.abs(this._slopeF) ? slopeF : this._slopeF * 0.9) - this._slopeF) * 0.5;
+            T.n.copy(rad).addScaledVector(fwdFlat, -slopeF).addScaledVector(rgt, -slopeR).normalize();
             this._upT = this._upT || new THREE.Vector3().copy(this.up);
-            this._upT.lerp(T.n, Math.min(1, 3 * h)).normalize();
-            this.up.lerp(this._upT, Math.min(1, 5 * h)).normalize();
+            this._upT.lerp(T.n, Math.min(1, 4 * h)).normalize();
+            this.up.lerp(this._upT, Math.min(1, 6 * h)).normalize();
         } else if (contacts === 0 && !this.crashed && this.vel.dot(this.up) > -3) {
             // in flight the bike gently levels out toward the planet radial
             T.n0.copy(this.pos).normalize();
@@ -281,7 +292,7 @@ class Bike {
             // engine + brake
             const grip = weather.gripMul() * (this.sink > 0.5 ? 0.7 : 1);
             const n = T.n; terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, n);
-            const climb = THREE.MathUtils.clamp(1 - (1 - n.y) * 1.1, 0.3, 1);
+            const climb = THREE.MathUtils.clamp(1 - Math.abs(this._slopeF) * 1.1, 0.3, 1);
             if (this.contacts[1] && input.throttle > 0 && this.vel.dot(fwdFlat) < CFG.TOP_SPEED) {
                 let drive = CFG.ENGINE_ACC * input.throttle * grip * climb;
                 if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
@@ -379,7 +390,7 @@ class Bike {
             if (this.stuckTime > 2) {
                 this.stuckTime = 0;
                 this.pos.addScaledVector(this.up, 1.6);
-                this._gndSm = terrain.height(this.pos.x, this.pos.z);
+                this._gndSm = terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
                 this.vel.copy(fwdFlat).multiplyScalar(2);
                 this.pitch = groundPitch; this.roll = 0; this.pitchRate = 0;
             }
