@@ -232,11 +232,14 @@ class Planet {
     }
 
     _rawRadiusDir(px, py, pz) {
-        const ax = Math.abs(px), ay = Math.abs(py), az = Math.abs(pz);
-        let f, fu, fv;
-        if (az >= ax && az >= az >= ay || az >= ax && az >= ay) { f = pz > 0 ? 0 : 1; fu = px / pz * (pz > 0 ? 1 : -1) * (pz > 0 ? 1 : -1); }
-        void f;
-        return this._rawRadius(this._tv.set(px, py, pz));
+        // bare sand: the worm's solid tube belongs to the PHYSICS field (the
+        // worm draws its own body); baking it into the chunk mesh left frozen
+        // worm-shaped lumps floating where it had been
+        const prev = this._withWorm;
+        this._withWorm = false;
+        const r = this._rawRadius(this._tv.set(px, py, pz));
+        this._withWorm = prev;
+        return r;
     }
     radiusAt(dir) { return this._rawRadius(dir); }
 

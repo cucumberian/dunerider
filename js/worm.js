@@ -316,10 +316,10 @@ class Worm {
         const k = step / (2.6 * Rw);
         // deep: a travelling hump only · shallow: hump + growing dip ·
         // surface: a real trench (center goes BELOW the old surface) + berms
-        const ridgeA = 4.2 - 2.8 * sb;       // travelling hump over the body
-        const furrowD = 5.2 * sb;            // trench once it is near the surface
-        const bermA = 4.0 * sb;
-        const wakeA = 1.8 - 0.8 * sb;        // sand settling back behind it
+        const ridgeA = 2.4 - 1.5 * sb;       // travelling hump over the body
+        const furrowD = 3.2 * sb;            // trench once it is near the surface
+        const bermA = 2.4 * sb;
+        const wakeA = 1.0 - 0.4 * sb;        // sand settling back behind it
         this.terrain.deformSand(this.dir, 2.2 * Rw, (ox, oy, oz, ang) => {
             const along = ox * hd.x + oy * hd.y + oz * hd.z;
             const lat = ox * sd.x + oy * sd.y + oz * sd.z;
@@ -483,7 +483,7 @@ class Worm {
             this.terrain.deformSand(d, Rm * 1.3, (ox, oy, oz, ang) => {
                 const q = ang / Rm;
                 if (q > 1.2) return 0;
-                return 26 * Math.exp(-q * q * 1.6) * k;
+                return 17 * Math.exp(-q * q * 1.6) * k;
             });
         }
         // crater on top (3..5 s)
@@ -492,7 +492,7 @@ class Worm {
             this.terrain.deformSand(d, Rm * 0.55, (ox, oy, oz, ang) => {
                 const q = ang / (Rm * 0.45);
                 if (q > 1) return 0;
-                return -14 * (1 - q * q) * k;
+                return -9 * (1 - q * q) * k;
             });
         }
         // spice plume out of the mouth
