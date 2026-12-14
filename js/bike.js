@@ -481,9 +481,11 @@ class Bike {
                 contacts++;
                 const cv = (this.prevLens[i] - len) / h;
                 let f = CFG.SUS_K * comp + CFG.SUS_C * cv;
-                // cap at ~3.5x the static load: a huge impulse is what made the
-                // bike rocket off bumps
-                f = THREE.MathUtils.clamp(f, 0, 3200);
+                // cap only for explicit-integration safety: the old 3200 N
+                // ceiling was below the damper force on any real landing
+                // (SUS_C * 8 m/s = 10 kN per wheel), so it clipped the shock
+                // and let the spring throw the bike back up
+                f = THREE.MathUtils.clamp(f, 0, 16000);
                 this.springF += f;
                 // the force acts along THIS wheel's surface normal
                 this.springVec.addScaledVector(gn, f);
@@ -772,8 +774,12 @@ class Bike {
         const alt = this.pos.length();
         if (gRaw < this._gndSm) this._gndSm = gRaw;
         else this._gndSm += (gRaw - this._gndSm) * Math.min(1, 20 * h);
-        // hard floor: never sink into the raw surface beyond the tyre squish
-        const floorR = Math.max(this._gndSm + 0.22, gRaw + 0.16);
+        // hard floor: the chassis cannot sink below the fully compressed
+        // suspension — at full travel the axle sits WHEEL_R above the ground.
+        // The old ground+0.22 floor left a 0.28 m dead zone below the bump
+        // stop where the clamped lens reported cv = 0, so the fully compressed
+        // spring kept pushing undamped and launched the bike back into the air.
+        const floorR = Math.max(this._gndSm, gRaw) + CFG.WHEEL_R;
         if (alt < floorR) {
             this.pos.multiplyScalar(floorR / alt);
             // Resolve the impact against the REAL surface normal, not the
@@ -784,11 +790,10 @@ class Bike {
             terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, nG);
             const vn = this.vel.dot(nG);          // < 0 = moving into the surface
             if (vn < 0) {
-                // inelastic: keep the tangential part (slide along the face)
+                // inelastic on soft sand: keep the tangential part (slide
+                // along the face), no restitution — the suspension and sand
+                // absorb the hit, the bike is not a ball
                 this.vel.addScaledVector(nG, -vn);
-                // only a hard, square-on landing gets a little rebound, and the
-                // sand eats most of it
-                if (vn < -5) this.vel.addScaledVector(nG, -vn * 0.10);
                 // sand friction on the contact: steep faces slide, flat
                 // landings scrub the tangential speed
                 const vn2 = this.vel.dot(nG);
