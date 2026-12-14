@@ -574,13 +574,6 @@ class Game {
                 ctx2.beginPath(); ctx2.arc(px2[0], px2[1], 1.4, 0, Math.PI * 2); ctx2.fill();
             }
         }
-        // sun marker in the map
-        if (toMap(sunDir, px2)) {
-            ctx2.fillStyle = '#ffe08a';
-            ctx2.beginPath();
-            ctx2.arc(px2[0], px2[1], 5, 0, Math.PI * 2);
-            ctx2.fill();
-        }
         // ---- time + weather, drawn ON the map --------------------------------
         ctx2.font = 'bold 16px monospace';
         ctx2.fillStyle = 'rgba(0,0,0,0.55)';
