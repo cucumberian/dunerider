@@ -62,7 +62,7 @@ class Worm {
                 depth: this.depth,
             });
         }
-        this._segRad = new Array(this.segCount).fill(0);
+        this._segRad = new Array(this.segCount).fill(-1e9);
         this._segRadii = new Array(this.segCount).fill(0);
         this._center = this.dir.clone();
         this._cosRange = 0;
@@ -264,6 +264,7 @@ class Worm {
 
     update(dt, bikePos, wind, spiceFX) {
         if (dt <= 0) return;
+        this._lastDt = dt;
         const R = this.R;
         this._basis();
         const bikeDir = this._bikeDir || (this._bikeDir = new THREE.Vector3());
@@ -365,11 +366,18 @@ class Worm {
             const gy = this.terrain.baseRadiusAt(tr.d);   // bare sand, not itself
             const lift = this.eruptLift > 0 && k < archK
                 ? this.eruptLift * Math.pow(1 - k / archK, 1.35) : 0;
-            const rad = gy + rk * 0.42 - tr.depth + lift;
+            const radNoLift = gy + rk * 0.42 - tr.depth;
+            const rad = radNoLift + lift;
             // above ground when the centre is less than ~1.25 radii deep
             if (tr.depth < rk * 1.25 || k < 8) anyVisible = true;
             pts[k].copy(tr.d).multiplyScalar(rad);
-            this._segRad[k] = rad;
+            // COLLISION surface: the eruption lift is VISUAL only (it used to
+            // teleport a bike near the head 60+ m into the air), and the body
+            // top is rate-limited so a passing segment cannot slam the bike up
+            if (this._segRad[k] < -1e8) this._segRad[k] = radNoLift;
+            const dtC = this._lastDt || 1 / 60;
+            const dR = radNoLift - this._segRad[k];
+            this._segRad[k] += Math.max(-10 * dtC, Math.min(3.5 * dtC, dR));
             this._segRadii[k] = rk;
         }
         this.bodyMesh.visible = anyVisible;

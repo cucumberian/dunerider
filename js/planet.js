@@ -961,7 +961,7 @@ class Planet {
         }
         let refreshed = 0;
         for (const chunk of this.chunks.values()) {
-            if (!chunk.dirty || !chunk.mesh || refreshed >= 2) continue;
+            if (!chunk.dirty || !chunk.mesh || refreshed >= 4) continue;
             chunk.age += dt;
             if (chunk.age < 0.06) continue;
             chunk.age = 0;
