@@ -403,6 +403,7 @@ class Bike {
         // Escape velocity ~ sqrt(2*g*R) ≈ 650 km/h — unreachable, so the
         // bike physically cannot leave; air density thins exponentially.
         const rNow = this.pos.length();
+        if (this._noCrash > 0) this._noCrash = Math.max(0, this._noCrash - h);
         const gEff = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
         const altNow = rNow - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
         this.vel.addScaledVector(this.up, -gEff * h);

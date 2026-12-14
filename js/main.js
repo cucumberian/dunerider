@@ -19,8 +19,9 @@ window.addEventListener('load', () => {
         };
         start.addEventListener('click', begin);
         window.addEventListener('keydown', begin);
-        if (tokens.includes('auto') || tokens.includes('drive') || tokens.includes('cine')) begin();
+        if (tokens.includes('auto') || tokens.includes('drive') || tokens.includes('cine') || tokens.includes('nn')) begin();
         if (tokens.includes('drive')) window._drive = true;
+        if (tokens.includes('nn')) window._nnDrive = true;   // neural-network rider
         if (tokens.includes('night')) game.sky.time = 21.5;
         if (tokens.includes('sunset')) game.sky.time = 18.6;
         if (tokens.includes('storm')) {

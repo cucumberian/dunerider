@@ -48,6 +48,8 @@ class Game {
         this.terrain.generate(() => {
             this.sand = new SandFX(this.scene, this.terrain);
             this.bike = new Bike(this.scene, this.terrain);
+            // small neural behaviour model of the bike (see js/bikenn.js)
+            this.bikeBrain = typeof BikeBrain !== 'undefined' ? new BikeBrain() : null;
             // Dune-fixed (rotating) frame: the bike dynamics get Coriolis and
             // centrifugal terms from the planet's own daily spin.
             this.bike.rotAxis = this.sky.spinAxis;
@@ -652,7 +654,15 @@ class Game {
             let dt = Math.min(this.clock.getDelta(), 1 / 25);
             if (dt < 1e-4) dt = 1e-4;   // zero-interval frames break the physics
             this._readInput();
-            if (window._drive) { this.input.throttle = 1; this.input.steer = 0; this.input.lean = 0; }
+            if (window._nnDrive && this.bikeBrain) {
+                // neural behaviour model drives: it predicts each candidate
+                // control ~0.4 s ahead and picks the safest fast one
+                const c = this.bikeBrain.control(this.bike, this.terrain, dt);
+                this.input.throttle = c.throttle; this.input.brake = c.brake;
+                this.input.steer = c.steer; this.input.lean = c.lean;
+                this.input.boost = c.boost; this.input.hop = false;
+                this.bike.setSteerVis(c.steer);
+            } else if (window._drive) { this.input.throttle = 1; this.input.steer = 0; this.input.lean = 0; }
             this.weather.update(dt);
             this._sunUp = this._sunUp || new THREE.Vector3();
             this._sunUp.copy(this.bike.pos).normalize();

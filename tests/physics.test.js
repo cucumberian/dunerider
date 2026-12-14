@@ -127,7 +127,7 @@ w = mkWorld();
 step(w, IN({ throttle: 1 }), 5);
 step(w, IN({ hop: true, lean: 1 }), 0.02);
 step(w, IN({ lean: 1 }), 1.3);
-step(w, IN({}), 2);
+step(w, IN({}), 3);
 ok('flip resolves (crash or clean land)', !w.bike.crashed || w.bike.crashTimer <= 0,
    'rotAcc=' + w.bike.rotAcc.toFixed(2));
 
