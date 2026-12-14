@@ -528,39 +528,43 @@ class Game {
             ctx2.save();
             ctx2.translate(px2[0], px2[1]);
             ctx2.rotate(ang);
-            ctx2.fillStyle = '#ff8030';
+            // dark halo + white body: readable on the bright day side too
             ctx2.beginPath();
-            ctx2.moveTo(0, -8);
-            ctx2.lineTo(-5, 5);
-            ctx2.lineTo(5, 5);
+            ctx2.moveTo(0, -10);
+            ctx2.lineTo(-6.5, 6.5);
+            ctx2.lineTo(6.5, 6.5);
             ctx2.closePath();
+            ctx2.lineWidth = 3;
+            ctx2.strokeStyle = '#1a0d02';
+            ctx2.stroke();
+            ctx2.fillStyle = '#fff3b0';
             ctx2.fill();
+            ctx2.lineWidth = 1;
             ctx2.restore();
         }
-        // sandworm marker (with its heading tick)
+        // sandworm icon: a chain of body dots along its trail + a head with a
+        // dark maw and a light outline, easy to tell apart from the rider
         if (this.worm) {
-            const wd = this.worm.dir;
-            if (toMap(wd, px2)) {
-                ctx2.fillStyle = '#e8422a';
-                ctx2.strokeStyle = '#3a0e06';
-                ctx2.beginPath();
-                ctx2.arc(px2[0], px2[1], 5, 0, Math.PI * 2);
-                ctx2.fill();
-                ctx2.stroke();
-                const wh = this.worm.heading;
-                const mw1 = this._mw1 || (this._mw1 = new THREE.Vector3());
-                const mw2 = this._mw2 || (this._mw2 = new THREE.Vector3());
-                const wl = mw1.copy(wh).addScaledVector(wd, -wh.dot(wd)).normalize();
-                const wp2 = [0, 0];
-                if (toMap(mw2.copy(wd).addScaledVector(wl, 120 / this.terrain.R).normalize(), wp2)) {
-                    ctx2.strokeStyle = '#ff6a3a';
-                    ctx2.lineWidth = 2;
-                    ctx2.beginPath();
-                    ctx2.moveTo(px2[0], px2[1]);
-                    ctx2.lineTo(wp2[0], wp2[1]);
-                    ctx2.stroke();
-                    ctx2.lineWidth = 1;
-                }
+            const tr = this.worm.trail || [];
+            const nDots = Math.min(tr.length - 1, 11);
+            for (let k = nDots; k >= 1; k--) {
+                if (!toMap(tr[k].d, px2)) continue;
+                const rr = 4.2 - k * 0.25;
+                ctx2.fillStyle = '#1a0806';
+                ctx2.beginPath(); ctx2.arc(px2[0], px2[1], rr + 1.4, 0, Math.PI * 2); ctx2.fill();
+                ctx2.fillStyle = (k % 2) ? '#c0391c' : '#8a2412';
+                ctx2.beginPath(); ctx2.arc(px2[0], px2[1], rr, 0, Math.PI * 2); ctx2.fill();
+            }
+            if (toMap(this.worm.dir, px2)) {
+                ctx2.fillStyle = '#e8481f';
+                ctx2.strokeStyle = '#1a0806';
+                ctx2.lineWidth = 2.5;
+                ctx2.beginPath(); ctx2.arc(px2[0], px2[1], 6.5, 0, Math.PI * 2); ctx2.fill(); ctx2.stroke();
+                ctx2.lineWidth = 1;
+                ctx2.fillStyle = '#ffd24a';   // maw
+                ctx2.beginPath(); ctx2.arc(px2[0], px2[1], 2.8, 0, Math.PI * 2); ctx2.fill();
+                ctx2.fillStyle = '#3a0e06';
+                ctx2.beginPath(); ctx2.arc(px2[0], px2[1], 1.4, 0, Math.PI * 2); ctx2.fill();
             }
         }
         // sun marker in the map

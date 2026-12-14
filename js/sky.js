@@ -263,10 +263,52 @@ class Sky {
             { r: 110, orb: 5350, col: 0xc8b090 },
             { r: 45,  orb: 4600, col: 0xa89878 },
         ];
+        // canvas texture for a moon: base colour, noise mottling and a set of
+        // meteor craters (dark bowl + light rim)
+        const moonTexture = (colHex, seed) => {
+            const c = document.createElement('canvas');
+            c.width = 128; c.height = 64;
+            const ctx = c.getContext('2d');
+            const img = ctx.createImageData(128, 64);
+            const nz = new Noise(seed);
+            const br = (colHex >> 16) & 255, bg = (colHex >> 8) & 255, bb = colHex & 255;
+            for (let y = 0; y < 64; y++) {
+                for (let x = 0; x < 128; x++) {
+                    const n = nz.n2(x * 0.06, y * 0.06) * 0.35 + nz.n2(x * 0.17, y * 0.17) * 0.2;
+                    const k = 0.72 + n;
+                    const o = (y * 128 + x) * 4;
+                    img.data[o] = Math.min(255, br * k);
+                    img.data[o + 1] = Math.min(255, bg * k);
+                    img.data[o + 2] = Math.min(255, bb * k);
+                    img.data[o + 3] = 255;
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+            // craters
+            for (let k = 0; k < 26; k++) {
+                const cx = 8 + Math.random() * 112;
+                const cy = 6 + Math.random() * 52;
+                const rr = 1.2 + Math.pow(Math.random(), 2) * 6;
+                // bowl
+                ctx.fillStyle = 'rgba(0,0,0,0.28)';
+                ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.fill();
+                // bright rim (upper-left arc)
+                ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+                ctx.lineWidth = Math.max(0.6, rr * 0.22);
+                ctx.beginPath(); ctx.arc(cx, cy, rr, Math.PI * 0.9, Math.PI * 1.9); ctx.stroke();
+                // shadow on the opposite rim
+                ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+                ctx.beginPath(); ctx.arc(cx, cy, rr, Math.PI * -0.1, Math.PI * 0.9); ctx.stroke();
+            }
+            const tex = new THREE.CanvasTexture(c);
+            tex.magFilter = tex.minFilter = THREE.NearestFilter;
+            return tex;
+        };
         for (let i = 0; i < mdefs.length; i++) {
             const d = mdefs[i];
-            const moon = new THREE.Mesh(new THREE.SphereGeometry(d.r, 8, 6),
-                new THREE.MeshLambertMaterial({ color: d.col, fog: false }));
+            const moon = new THREE.Mesh(new THREE.SphereGeometry(d.r, 10, 8),
+                new THREE.MeshLambertMaterial({ color: 0xffffff, map: moonTexture(d.col, 700 + i),
+                                                fog: false }));
             moon.frustumCulled = false;
             this.moonPlane.add(moon);
             this.moons.push({ mesh: moon, orb: d.orb, sp: KEPLER_K / Math.pow(d.orb, 1.5),
@@ -332,20 +374,22 @@ class Sky {
                 const size = 4 + Math.pow(Math.random(), 1.8) * 42;
                 const g = new THREE.IcosahedronGeometry(size, size > 16 ? 2 : 1);
                 const p = g.attributes.position;
-                const sx = rnd(0.72, 1.32), sy = rnd(0.62, 1.2), sz = rnd(0.72, 1.32);
-                const hash3 = (x, y, z) => {
-                    const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
-                    return v - Math.floor(v);
-                };
+                const sx = rnd(0.82, 1.18), sy = rnd(0.78, 1.14), sz = rnd(0.82, 1.18);
+                // round-ish potato: a SUM OF SMOOTH SPHERICAL HARMONICS gives
+                // gentle lumps. The old per-corner random hash made neighbouring
+                // corners jump to completely different radii — every rock was a
+                // spiky shard. Coefficients are fixed per rock, so all copies of
+                // a corner (non-indexed geometry) get the same value.
+                const h = [0, 1, 2, 3, 4, 5, 6].map(() => Math.random() * 2 - 1);
                 for (let k = 0; k < p.count; k++) {
                     const px = p.getX(k), py = p.getY(k), pz = p.getZ(k);
-                    // lumpy rock: displace along the radial by a hash of the
-                    // QUANTIZED DIRECTION (all copies of a corner agree — the
-                    // geometry is non-indexed and per-vertex noise tore it apart)
                     const l = Math.hypot(px, py, pz) || 1;
                     const dx = px / l, dy = py / l, dz = pz / l;
-                    const qx = Math.round(dx * 16), qy = Math.round(dy * 16), qz = Math.round(dz * 16);
-                    const f = 0.66 + hash3(qx, qy, qz) * 0.72;
+                    const f = 1
+                        + 0.16 * h[0] * Math.sin(dx * 3.1 + h[1] * 2)
+                        + 0.14 * h[2] * Math.sin(dy * 2.7 + h[3] * 2)
+                        + 0.14 * h[4] * Math.sin(dz * 3.3 + h[5] * 2)
+                        + 0.09 * h[6] * Math.sin((dx + dy) * 4.2 + h[1]);
                     p.setXYZ(k, px * f * sx, py * f * sy, pz * f * sz);
                 }
                 g.computeVertexNormals();
