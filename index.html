@@ -13,6 +13,9 @@
     #speedbox { font-size: 40px; font-weight: bold; }
     #speedbox span { font-size: 16px; }
     #gear { font-size: 15px; color: #ffd070; height: 20px; }
+    #boostbar { width: 180px; height: 10px; margin-top: 4px; background: #2a1c10;
+                border: 2px solid #000; box-shadow: 0 0 0 1px #6a4a20 inset; }
+    #boostfill { height: 100%; width: 100%; background: #ffb040; transition: width 0.08s linear; }
     #topright { top: 12px; right: 16px; text-align: right; font-size: 20px; }
     #topright small { font-size: 12px; opacity: 0.8; }
     #odo { font-size: 13px; opacity: 0.85; }
@@ -49,6 +52,7 @@
 <div class="hud" id="topleft">
     <div id="speedbox"><span id="speed">0</span> <span>км/ч</span></div>
     <div id="gear"></div>
+    <div id="boostbar"><div id="boostfill"></div></div>
 </div>
 <div class="hud" id="topright">
     <div id="odo">0.00 км</div>

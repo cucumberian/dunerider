@@ -537,6 +537,12 @@ class Game {
         document.getElementById('arrow').style.transform =
             'rotate(' + Math.round((windAng - camAng) * 180 / Math.PI) + 'deg)';
         document.getElementById('odo').textContent = (this.odometer / 1000).toFixed(2) + ' км';
+        const bf = document.getElementById('boostfill');
+        if (bf) {
+            const f = THREE.MathUtils.clamp(b.boostFuel === undefined ? 1 : b.boostFuel, 0, 1);
+            bf.style.width = Math.round(f * 100) + '%';
+            bf.style.background = b.boosting ? '#ffe27a' : (f < 0.25 ? '#a04a20' : '#ffb040');
+        }
         document.getElementById('gear').textContent =
             b.crashed ? '!' : (b.air ? 'AIR ' + b.airTime.toFixed(1) + 'с' :
             (b.wheelieTime > 0.3 ? 'WHEELIE' : ''));

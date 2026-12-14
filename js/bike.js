@@ -37,6 +37,8 @@ class Bike {
         this._slopeR = 0;
         this.weightShift = 0;   // rider C.o.G. offset, +1 back / -1 forward
         this.boostVis = 0;      // smoothed Shift-boost amount (for the flame FX)
+        this.boostFuel = 1;     // 0..1 boost tank: drains while boosting, recharges
+        this.boosting = false;
         this.crashDir = 1;      // which way the bike topples when it goes down
         // C.o.G. in the chassis frame: ~0.62 m above the contact patch and a
         // little behind the axle midpoint (rider + engine, a dirt bike is rear
@@ -686,12 +688,27 @@ class Bike {
                 if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
                 this.vel.addScaledVector(fwdP, drive * h);
             }
-            // Shift = BOOST: extra shove along the surface, its own (higher)
-            // speed cap. Kept inside the gravity well like everything else.
-            if (input.boost && this.contacts[1] && this.vel.dot(fwdFlat) < CFG.BOOST_SPEED) {
+            // Shift = BOOST with a tank: drains while it burns, refills while
+            // coasting. It cannot be restarted on fumes (needs BOOST_MIN), so
+            // tap-boosting forever is not possible and the bar actually means
+            // something.
+            // hysteresis: an empty tank locks the boost until it has refilled
+            // to 2.5x the minimum, otherwise holding Shift just sputtered
+            if (this.boostFuel <= 0) this._boostLock = true;
+            if (this._boostLock && this.boostFuel > CFG.BOOST_MIN * 2.5) this._boostLock = false;
+            const canBoost = input.boost > 0 && !this._boostLock && this.contacts[1]
+                && this.boostFuel > 0 && this.vel.dot(fwdFlat) < CFG.BOOST_SPEED;
+            if (canBoost) {
                 let bd = CFG.BOOST_ACC * slopeAuth * grip;
                 if (this.pitch > 0.5) bd *= 0.5;
                 this.vel.addScaledVector(fwdP, bd * h);
+                this.boostFuel = Math.max(0, this.boostFuel - CFG.BOOST_DRAIN * h);
+                this.boosting = true;
+            } else {
+                this.boosting = false;
+                // recharges faster when not asking for boost at all
+                const rate = input.boost ? 0.4 : 1;
+                this.boostFuel = Math.min(1, this.boostFuel + CFG.BOOST_RECHARGE * rate * h);
             }
             const velH = T.velH.copy(this.vel).addScaledVector(this.up, -this.vel.dot(this.up));
             const vLen = velH.length();
@@ -1026,9 +1043,11 @@ class Bike {
         this.bar.rotation.y = -st * 0.4;
         if (this._boostFlame) {
             const bv = this.boostVis || 0;
-            this._boostFlame.visible = bv > 0.06;
+            this._boostFlame.visible = bv > 0.06 && (this.boostFuel > 0.01 || bv > 0.3);
             if (this._boostFlame.visible) {
-                const fl = 0.6 + 0.5 * bv + Math.random() * 0.25 * bv;
+                // low fuel -> shorter, sputtering flame
+                const low = this.boostFuel < 0.25 ? 0.45 + 0.55 * (this.boostFuel / 0.25) : 1;
+                const fl = (0.6 + 0.5 * bv + Math.random() * 0.25 * bv) * low;
                 this._boostFlame.scale.set(0.8 + 0.4 * bv, fl, 0.8 + 0.4 * bv);
             }
         }
