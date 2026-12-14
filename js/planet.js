@@ -454,7 +454,7 @@ class Planet {
             if (q >= maxQ) return;
             // winding: cross(B-A, D-C) vs refN computed inline
             const e1x = ax2 - ax1, e1y = ay2 - ay1, e1z = az2 - az1;
-            const e2x = ax4 - ax3, e2y = ay4 - ay3, e2z = az4 - az3;
+            const e2x = ax3 - ax1, e2y = ay3 - ay1, e2z = az3 - az1;
             const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
             const flip = cx * nx + cy * ny + cz * nz < 0;
             const o0 = q * 18, ou0 = q * 12;

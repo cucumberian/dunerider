@@ -10,6 +10,8 @@ class Game {
         this.cineAng = 0;
         this.camDist = 5.6;
         this.camHeight = 2.6;
+        this.freeCam = { pos: new THREE.Vector3(), yaw: 0, pitch: -0.2 };
+        this._bindMouse();
     }
 
     init(onReady) {
@@ -49,6 +51,31 @@ class Game {
         this.terrain.setSnapRes(w, h);
     }
 
+    _setCamMode(m) {
+        this.cameraMode = m;
+        if (m === 4) {
+            this.freeCam.pos.copy(this.camera.position);
+            const e = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
+            this.freeCam.yaw = e.y; this.freeCam.pitch = e.x;
+            const c = document.getElementById('scene');
+            if (c && c.requestPointerLock) c.requestPointerLock();
+        } else if (document.exitPointerLock) {
+            document.exitPointerLock();
+        }
+    }
+
+    _bindMouse() {
+        document.addEventListener('pointerlockchange', () => {
+            this._locked = document.pointerLockElement === document.getElementById('scene');
+        });
+        document.addEventListener('mousemove', (e) => {
+            if (!this._locked || this.cameraMode !== 4) return;
+            this.freeCam.yaw -= e.movementX * 0.0022;
+            this.freeCam.pitch = THREE.MathUtils.clamp(
+                this.freeCam.pitch - e.movementY * 0.0022, -1.45, 1.45);
+        });
+    }
+
     _bindInput() {
         const map = {
             KeyW: 'throttle', ArrowUp: 'throttle',
@@ -62,7 +89,7 @@ class Game {
             const k = map[e.code];
             if (k) { e.preventDefault(); this.keys[k] = true; }
             if (e.code === 'KeyR' && this.keys.reset) this._respawn();
-            if (e.code === 'KeyC' && this.keys.cam) this.cameraMode = (this.cameraMode + 1) % 4;
+            if (e.code === 'KeyC' && this.keys.cam) this._setCamMode((this.cameraMode + 1) % 5);
             if (e.code === 'KeyT') this.camDist = Math.max(3, this.camDist - 0.8);
             if (e.code === 'KeyY') this.camDist = Math.min(16, this.camDist + 0.8);
             if (e.code === 'KeyU') this.camHeight = Math.max(1.2, this.camHeight - 0.5);
@@ -77,6 +104,11 @@ class Game {
 
     _readInput() {
         const i = this.input, K = this.keys;
+        if (this.cameraMode === 4) {
+            // free camera: the bike is parked
+            i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false;
+            return;
+        }
         i.throttle = K.throttle ? 1 : 0;
         i.brake = K.brake ? 1 : 0;
         i.steer = (K.right ? 1 : 0) - (K.left ? 1 : 0);   // +1 = right
@@ -136,6 +168,26 @@ class Game {
         const hd = b.fwdFlat(new THREE.Vector3());
         const up = b.up;
 
+        if (this.cameraMode === 4) {
+            // free fly camera
+            const f = this.freeCam;
+            const dir = new THREE.Vector3(
+                Math.cos(f.pitch) * Math.sin(f.yaw), Math.sin(f.pitch),
+                Math.cos(f.pitch) * Math.cos(f.yaw));
+            const upR = this.camera.up.copy(f.pos).normalize();
+            const right = new THREE.Vector3().crossVectors(dir, upR).normalize();
+            const spd = (K.throttle ? 42 : 14) * dt * (K.brake ? 2.4 : 1);
+            if (K.throttle) f.pos.addScaledVector(dir, spd);
+            if (K.brake) f.pos.addScaledVector(dir, -spd);
+            if (K.right) f.pos.addScaledVector(right, spd);
+            if (K.left) f.pos.addScaledVector(right, -spd);
+            if (K.camHigh) f.pos.addScaledVector(upR, spd);
+            if (K.camLow) f.pos.addScaledVector(upR, -spd);
+            this.camera.position.copy(f.pos);
+            look.copy(f.pos).addScaledVector(dir, 10);
+            this.camera.lookAt(look);
+            return;
+        }
         if (this.cameraMode === 3) {
             // wheel-spoke view: tight over-the-shoulder cam
             want.copy(b.pos).addScaledVector(hd, -0.6).addScaledVector(up, 1.5);

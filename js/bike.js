@@ -199,13 +199,19 @@ class Bike {
         const anyContact = contacts > 0;
         if (anyContact) this.groundTime = 0.3; else this.groundTime -= h;
 
-        // align up axis with ground normal only when both wheels agree
+        // align up axis: low-passed blend of radial and surface normal,
+        // so ripple noise doesn't jerk the bike off the radial
         if (contacts === 2 && this.vel.dot(this.up) < 1) {
             terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n);
-            this.up.lerp(T.n, Math.min(1, 5 * h)).normalize();
+            const rad = T.n0.copy(this.pos).normalize();
+            T.n.lerp(rad, 0.45).normalize();          // soften the slope
+            this._upT = this._upT || new THREE.Vector3().copy(this.up);
+            this._upT.lerp(T.n, Math.min(1, 3 * h)).normalize();
+            this.up.lerp(this._upT, Math.min(1, 5 * h)).normalize();
         } else if (contacts === 0 && !this.crashed && this.vel.dot(this.up) > -3) {
-            // in flight the bike gently levels out (no wild basis swings)
-            this.up.lerp(WORLD_UP, Math.min(1, 1.6 * h)).normalize();
+            // in flight the bike gently levels out toward the planet radial
+            T.n0.copy(this.pos).normalize();
+            this.up.lerp(T.n0, Math.min(1, 1.6 * h)).normalize();
         }
 
         // slope along heading (from smoothed wheel heights), low-passed so

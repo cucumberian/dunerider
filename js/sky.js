@@ -322,25 +322,34 @@ class Sky {
             .normalize();
         this.ringE2 = new THREE.Vector3().crossVectors(this.ringN, this.ringE1).normalize();
 
-        // asteroid belt around the PLAYER planet, in the ring plane
-        const AN = 900;
-        const ap = new Float32Array(AN * 3);
-        for (let i = 0; i < AN; i++) {
-            const rr = 1600 + Math.random() * 3600;
-            const aa = Math.random() * Math.PI * 2;
-            const hh = (Math.random() - 0.5) * 300;
-            ap[i * 3]     = (this.ringE1.x * Math.cos(aa) + this.ringE2.x * Math.sin(aa)) * rr + this.ringN.x * hh;
-            ap[i * 3 + 1] = (this.ringE1.y * Math.cos(aa) + this.ringE2.y * Math.sin(aa)) * rr + this.ringN.y * hh;
-            ap[i * 3 + 2] = (this.ringE1.z * Math.cos(aa) + this.ringE2.z * Math.sin(aa)) * rr + this.ringN.z * hh;
+        // asteroid belt circling the GIANT in the ring plane:
+        // 4 sub-rings with Kepler differential rotation (inner faster)
+        this.beltRings = [];
+        const ringDefs = [
+            { n: 260, r: 4800, sp: 2600 / Math.pow(4800, 1.5) },
+            { n: 240, r: 5500, sp: 2600 / Math.pow(5500, 1.5) },
+            { n: 220, r: 6300, sp: 2600 / Math.pow(6300, 1.5) },
+            { n: 180, r: 7000, sp: 2600 / Math.pow(7000, 1.5) },
+        ];
+        for (const rd of ringDefs) {
+            const ap = new Float32Array(rd.n * 3);
+            for (let i = 0; i < rd.n; i++) {
+                const aa = Math.random() * Math.PI * 2;
+                const rr = rd.r * (0.92 + Math.random() * 0.16);
+                const hh = (Math.random() - 0.5) * 220;
+                ap[i * 3] = Math.cos(aa) * rr;
+                ap[i * 3 + 1] = hh;
+                ap[i * 3 + 2] = Math.sin(aa) * rr;
+            }
+            const ag = new THREE.BufferGeometry();
+            ag.setAttribute('position', new THREE.BufferAttribute(ap, 3));
+            const pts = new THREE.Points(ag, new THREE.PointsMaterial({
+                color: 0xb8a888, size: 60, sizeAttenuation: true, fog: false,
+            }));
+            pts.frustumCulled = false;
+            this.moonPlane.add(pts);
+            this.beltRings.push({ pts, sp });
         }
-        const ag = new THREE.BufferGeometry();
-        ag.setAttribute('position', new THREE.BufferAttribute(ap, 3));
-        this.belt = new THREE.Points(ag, new THREE.PointsMaterial({
-            color: 0xb8a888, size: 34, sizeAttenuation: true, fog: false,
-        }));
-        this.belt.frustumCulled = false;
-        this.scene.add(this.belt);
-        this.beltAng = 0;
 
         // giantshine: the gas giant lights the player planet at night
         this.giantLight = new THREE.DirectionalLight(0xd8b48a, 0);
@@ -371,7 +380,7 @@ class Sky {
         this.orbitPhase = (this.orbitPhase + dt * Math.PI * 2 / 1800) % (Math.PI * 2);
         this.giant.rotation.y += dt * 0.03;
         for (const m of this.moons) m.ang += m.sp * dt;
-        this.beltAng += dt * 0.004;
+        for (const br of this.beltRings) br.pts.rotation.y += br.sp * dt;
         this.giantLight.intensity = this.nightFactor * 0.45;
         const th = (this.time / 24) * Math.PI * 2 - Math.PI / 2;
         this.sunDir.set(Math.cos(th), Math.sin(th), 0.35).normalize();
@@ -417,8 +426,6 @@ class Sky {
         }
 
         this.stars.position.copy(camera.position);
-        this.belt.position.copy(camera.position);
-        this.belt.setRotationFromAxisAngle(this.ringN, this.beltAng);
         this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 4000);
         this.sunDisc.lookAt(camera.position);
         this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -4000);
