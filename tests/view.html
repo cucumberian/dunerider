@@ -125,7 +125,7 @@ window.addEventListener('load', () => {
       g.sky.time = 10.5;
       // use the normal FOLLOW camera (dist/height from the URL) — no free-cam
       // angle juggling, so screenshots always show the bike and the terrain
-      g.cameraMode = 0;
+      g.cameraMode = +(P.get('cm') || 0);
       g.camDist = +(P.get('d') || 7);
       g.camHeight = +(P.get('hh') || 3.5);
       g.camPos.copy(g.bike.pos).addScaledVector(g.bike.up, g.camHeight)

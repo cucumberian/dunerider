@@ -66,51 +66,198 @@ class Bike {
 
     _buildMesh(scene) {
         const g = this.group = new THREE.Group();
-        const bodyMat = new THREE.MeshLambertMaterial({ color: 0xd06820 });
-        const darkMat = new THREE.MeshLambertMaterial({ color: 0x2a2a30 });
-        const tireMat = new THREE.MeshLambertMaterial({ color: 0x1c1c20 });
-        const skinMat = new THREE.MeshLambertMaterial({ color: 0xc8a078 });
-        const suitMat = new THREE.MeshLambertMaterial({ color: 0x8a7a52 });
-
-        const box = (w, h, d, mat, x, y, z, rx = 0) => {
-            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-            m.position.set(x, y, z); m.rotation.x = rx;
-            g.add(m); return m;
+        // low-poly but much richer motocross bike: wheels with rims/spokes/
+        // knobs/brake discs, twin forks, swingarm + chain, finned engine with
+        // exhaust, radiator, fenders, number plates, tail, plus an articulated
+        // rider (helmet + visor, shoulder/hip pivots for the animations).
+        const M = {
+            body: new THREE.MeshLambertMaterial({ color: 0xd06820 }),
+            bodyDk: new THREE.MeshLambertMaterial({ color: 0xa44e16 }),
+            dark: new THREE.MeshLambertMaterial({ color: 0x24262c }),
+            tire: new THREE.MeshLambertMaterial({ color: 0x18181c }),
+            rim: new THREE.MeshLambertMaterial({ color: 0xa2a8b0 }),
+            metal: new THREE.MeshLambertMaterial({ color: 0x7a8088 }),
+            engine: new THREE.MeshLambertMaterial({ color: 0x4a4f58 }),
+            chrome: new THREE.MeshLambertMaterial({ color: 0xc6cbd3 }),
+            seat: new THREE.MeshLambertMaterial({ color: 0x1b1815 }),
+            suit: new THREE.MeshLambertMaterial({ color: 0x8a7a52 }),
+            suit2: new THREE.MeshLambertMaterial({ color: 0x6d6042 }),
+            skin: new THREE.MeshLambertMaterial({ color: 0xc8a078 }),
+            helmet: new THREE.MeshLambertMaterial({ color: 0xd9d3c5 }),
+            visor: new THREE.MeshLambertMaterial({ color: 0x18283a }),
+            boot: new THREE.MeshLambertMaterial({ color: 0x2a2622 }),
+            lamp: new THREE.MeshLambertMaterial({ color: 0xfff4cc }),
+            plate: new THREE.MeshLambertMaterial({ color: 0xe8e2d0 }),
         };
-        // frame: forward is +z
-        this.frame = box(0.34, 0.36, CFG.WHEELBASE * 0.92, bodyMat, 0, 0.12, 0);
-        box(0.5, 0.4, 0.62, bodyMat, 0, 0.4, 0.2);             // tank
-        box(0.44, 0.18, 0.75, darkMat, 0, 0.48, -0.5);         // seat
-        box(0.12, 0.62, 0.12, darkMat, 0, 0.55, CFG.WHEELBASE / 2 - 0.15, 0.35);  // fork
-        this.bar = box(0.74, 0.1, 0.1, darkMat, 0, 0.88, CFG.WHEELBASE / 2 - 0.2);
-        box(0.11, 0.52, 0.11, darkMat, 0, 0.5, -CFG.WHEELBASE / 2 + 0.15, -0.3);  // shock
-        // wheels
-        const wg = new THREE.CylinderGeometry(CFG.WHEEL_R, CFG.WHEEL_R, 0.22, 10);
-        this.wheelF = new THREE.Mesh(wg, tireMat);
-        this.wheelF.rotation.z = Math.PI / 2;
+        const box = (parent, w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+            parent.add(m); return m;
+        };
+        const cyl = (parent, rt, rb, h, mat, x, y, z, rx = 0, ry = 0, rz = 0, seg = 10) => {
+            const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+            m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+            parent.add(m); return m;
+        };
+        const sph = (parent, r, mat, x, y, z, sx = 1, sy = 1, sz = 1, seg = 8) => {
+            const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.max(4, seg - 2)), mat);
+            m.position.set(x, y, z); m.scale.set(sx, sy, sz);
+            parent.add(m); return m;
+        };
+        // cylinder between two points (forks, swingarm, exhaust, frame tubes)
+        const tube = (parent, p1, p2, r, mat, seg = 8) => {
+            const a = new THREE.Vector3(p1[0], p1[1], p1[2]);
+            const b = new THREE.Vector3(p2[0], p2[1], p2[2]);
+            const d = b.clone().sub(a);
+            const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, d.length(), seg), mat);
+            m.position.copy(a).add(b).multiplyScalar(0.5);
+            m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+            parent.add(m); return m;
+        };
+        // ---- wheels ---------------------------------------------------------
+        const makeWheel = (R, W, rear) => {
+            const w = new THREE.Group();
+            // tyre
+            cyl(w, R, R, W, M.tire, 0, 0, 0, 0, 0, Math.PI / 2, 14);
+            // knobs around the tread
+            const kn = rear ? 9 : 8;
+            for (let k = 0; k < kn; k++) {
+                const a = (k / kn) * Math.PI * 2;
+                box(w, W + 0.02, 0.075, 0.075, M.tire, 0, Math.cos(a) * (R - 0.01), Math.sin(a) * (R - 0.01), a);
+            }
+            // rim + hub
+            cyl(w, R * 0.62, R * 0.62, W * 0.86, M.rim, 0, 0, 0, 0, 0, Math.PI / 2, 12);
+            cyl(w, 0.085, 0.085, W * 1.06, M.metal, 0, 0, 0, 0, 0, Math.PI / 2, 8);
+            // spokes
+            for (let k = 0; k < 3; k++) {
+                box(w, 0.022, R * 1.18, 0.022, M.metal, 0, 0, 0, (k / 3) * Math.PI);
+            }
+            if (rear) {
+                cyl(w, R * 0.4, R * 0.4, 0.03, M.metal, W * 0.62, 0, 0, 0, 0, Math.PI / 2, 10);
+            } else {
+                cyl(w, R * 0.48, R * 0.48, 0.025, M.chrome, -W * 0.62, 0, 0, 0, 0, Math.PI / 2, 12);
+                box(w, 0.05, 0.10, 0.06, M.body, -W * 0.68, 0, 0);       // caliper
+            }
+            return w;
+        };
+        this.wheelF = makeWheel(CFG.WHEEL_R, 0.15, false);
         this.wheelF.position.set(0, -CFG.SUS_REST, CFG.WHEELBASE / 2);
         g.add(this.wheelF);
-        this.wheelR = new THREE.Mesh(new THREE.CylinderGeometry(CFG.WHEEL_R * 1.08, CFG.WHEEL_R * 1.08, 0.26, 10), tireMat);
-        this.wheelR.rotation.z = Math.PI / 2;
+        this.wheelR = makeWheel(CFG.WHEEL_R * 1.06, 0.24, true);
         this.wheelR.position.set(0, -CFG.SUS_REST, -CFG.WHEELBASE / 2);
         g.add(this.wheelR);
-        // rider
+
+        // ---- chassis --------------------------------------------------------
+        const c = this.chassis = new THREE.Group();
+        g.add(c);
+        const WB = CFG.WHEELBASE;
+        // frame spars + steering head
+        tube(c, [0, 0.34, 0.30], [0, 0.62, -0.30], 0.055, M.metal);
+        tube(c, [0, 0.80, 0.36], [0, 0.98, 0.44], 0.05, M.dark);
+        box(c, 0.09, 0.12, 0.5, M.metal, 0, 0.30, -0.32, -0.12);
+        // fuel tank: main body + top ridge + shrouds
+        box(c, 0.40, 0.26, 0.56, M.body, 0, 0.76, 0.20, 0.06);
+        box(c, 0.24, 0.10, 0.50, M.body, 0, 0.90, 0.18, 0.08);
+        box(c, 0.07, 0.34, 0.40, M.bodyDk, -0.20, 0.66, 0.42, 0.12, 0, 0.05);
+        box(c, 0.07, 0.34, 0.40, M.bodyDk, 0.20, 0.66, 0.42, 0.12, 0, -0.05);
+        box(c, 0.30, 0.06, 0.22, M.chrome, 0, 0.90, 0.44, 0.35);       // filler cap
+        // seat + tail
+        box(c, 0.30, 0.11, 0.60, M.seat, 0, 0.86, -0.42, -0.04);
+        box(c, 0.24, 0.13, 0.30, M.body, 0, 0.88, -0.82, -0.18);
+        box(c, 0.20, 0.05, 0.34, M.dark, 0, 0.76, -1.00, -0.35);       // rear fender
+        // side number plates
+        box(c, 0.03, 0.26, 0.34, M.plate, -0.20, 0.66, -0.62, 0, 0, 0.12);
+        box(c, 0.03, 0.26, 0.34, M.plate, 0.20, 0.66, -0.62, 0, 0, -0.12);
+        // front number plate + headlight
+        box(c, 0.26, 0.24, 0.03, M.plate, 0, 0.94, 0.63, -0.32);
+        cyl(c, 0.11, 0.11, 0.09, M.lamp, 0, 0.80, 0.66, Math.PI / 2, 0, 0, 10);
+        cyl(c, 0.12, 0.06, 0.10, M.dark, 0, 0.80, 0.60, -Math.PI / 2, 0, 0, 10);
+        // radiators
+        box(c, 0.34, 0.24, 0.05, M.metal, 0, 0.60, 0.52, 0.22);
+        // engine: crankcase, cylinder, head, skid plate
+        cyl(c, 0.17, 0.17, 0.34, M.engine, 0, 0.26, 0.04, 0, 0, Math.PI / 2, 10);
+        box(c, 0.24, 0.30, 0.24, M.engine, 0, 0.46, 0.18, -0.22);
+        box(c, 0.28, 0.08, 0.28, M.metal, 0, 0.62, 0.24, -0.22);
+        box(c, 0.06, 0.10, 0.06, M.chrome, 0, 0.68, 0.20, -0.22);      // spark plug
+        box(c, 0.26, 0.04, 0.44, M.metal, 0, 0.06, 0.18, 0.08);        // skid plate
+        // exhaust: header down the right side, then a long muffler
+        tube(c, [0.13, 0.60, 0.30], [0.18, 0.36, 0.52], 0.035, M.chrome, 6);
+        tube(c, [0.18, 0.36, 0.52], [0.20, 0.32, 0.10], 0.035, M.chrome, 6);
+        tube(c, [0.20, 0.32, 0.10], [0.20, 0.36, -0.50], 0.04, M.chrome, 6);
+        cyl(c, 0.075, 0.065, 0.56, M.chrome, 0.20, 0.38, -0.78, Math.PI / 2, 0, 0, 8);
+        cyl(c, 0.045, 0.07, 0.10, M.dark, 0.20, 0.38, -1.07, Math.PI / 2, 0, 0, 8);
+        // swingarm + chain + shock
+        tube(c, [-0.14, 0.02, -0.28], [-0.14, -0.46, -WB / 2 - 0.02], 0.032, M.metal, 6);
+        tube(c, [0.14, 0.02, -0.28], [0.14, -0.46, -WB / 2 - 0.02], 0.032, M.metal, 6);
+        box(c, 0.03, 0.05, 0.86, M.dark, 0.15, -0.20, -0.66, 0.22);    // chain run
+        tube(c, [0, 0.66, -0.30], [0, 0.10, -0.36], 0.05, M.chrome, 8); // shock body
+        cyl(c, 0.065, 0.065, 0.18, M.body, 0, 0.58, -0.31, 0.12, 0, 0, 8);
+        // footpegs
+        box(c, 0.46, 0.04, 0.06, M.metal, 0, 0.10, -0.10);
+        // twin forks (upper tubes + chrome sliders down to the front axle)
+        for (const sx of [-0.12, 0.12]) {
+            tube(c, [sx, 0.84, 0.40], [sx, 0.06, 0.86], 0.032, M.dark, 6);
+            tube(c, [sx, 0.06, 0.86], [sx, -0.56, WB / 2 - 0.02], 0.042, M.chrome, 6);
+        }
+        box(c, 0.28, 0.05, 0.10, M.metal, 0, 0.06, 0.86);              // fork brace
+        // front fender
+        box(c, 0.19, 0.04, 0.46, M.body, 0, 0.05, 1.02, 0.16);
+        box(c, 0.19, 0.06, 0.14, M.body, 0, 0.14, 0.80, 0.55);
+        // handlebar group (steers with the input)
+        this.bar = new THREE.Group();
+        this.bar.position.set(0, 1.02, 0.46);
+        g.add(this.bar);
+        cyl(this.bar, 0.022, 0.022, 0.72, M.dark, 0, 0, 0, 0, 0, Math.PI / 2, 6);
+        cyl(this.bar, 0.032, 0.032, 0.14, M.body, -0.34, 0, 0, 0, 0, Math.PI / 2, 6);
+        cyl(this.bar, 0.032, 0.032, 0.14, M.body, 0.34, 0, 0, 0, 0, Math.PI / 2, 6);
+        box(this.bar, 0.10, 0.14, 0.08, M.metal, 0, 0, 0.02);         // clamp
+        box(this.bar, 0.14, 0.02, 0.03, M.chrome, -0.28, -0.03, 0.07);
+        box(this.bar, 0.14, 0.02, 0.03, M.chrome, 0.28, -0.03, 0.07);
+
+        // ---- rider (articulated: torso/head/shoulder/hip pivots) ------------
         this.rider = new THREE.Group();
-        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.52, 0.24), suitMat);
-        torso.position.set(0, 0.88, -0.15); torso.rotation.x = 0.35;
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 6, 5), skinMat);
-        head.position.set(0, 1.3, 0.05);
-        const armL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.5, 0.09), suitMat);
-        armL.position.set(-0.24, 0.82, 0.42); armL.rotation.x = 0.9;
-        const armR = armL.clone(); armR.position.x = 0.24;
-        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.45, 0.14), suitMat);
-        legL.position.set(-0.22, 0.45, -0.35); legL.rotation.x = -0.7;
-        const legR = legL.clone(); legR.position.x = 0.22;
-        this.riderLegL = legL; this.riderLegR = legR;
-        this.rider.add(torso, head, armL, armR, legL, legR);
-        this.riderTorso = torso; this.riderHead = head;
-        this.riderArmL = armL; this.riderArmR = armR;
+        this.rider.position.set(0, 0.78, -0.20);
         g.add(this.rider);
+        const torso = this.riderTorso = new THREE.Group();
+        torso.position.set(0, 0.02, 0.02);
+        torso.rotation.x = 0.35;
+        this.rider.add(torso);
+        box(torso, 0.34, 0.44, 0.24, M.suit, 0, 0.22, 0);
+        box(torso, 0.28, 0.26, 0.06, M.suit2, 0, 0.28, 0.13);          // chest protector
+        box(torso, 0.40, 0.11, 0.20, M.suit, 0, 0.44, 0);              // shoulders
+        box(torso, 0.30, 0.10, 0.22, M.boot, 0, -0.02, 0);             // waist
+        const head = this.riderHead = new THREE.Group();
+        head.position.set(0, 0.56, 0.04);
+        torso.add(head);
+        sph(head, 0.155, M.helmet, 0, 0.02, 0, 1, 1.05, 1.08, 8);
+        box(head, 0.20, 0.09, 0.10, M.visor, 0, 0.02, 0.11);
+        box(head, 0.24, 0.03, 0.16, M.helmet, 0, 0.10, 0.12, 0.22);    // peak
+        // arms: pivot at the shoulder, reach forward to the bar
+        const mkArm = (sx) => {
+            const a = new THREE.Group();
+            a.position.set(sx * 0.22, 0.44, 0.02);
+            a.rotation.x = -0.95;
+            torso.add(a);
+            box(a, 0.09, 0.30, 0.09, M.suit, 0, -0.15, 0);
+            box(a, 0.08, 0.28, 0.08, M.suit2, 0, -0.36, 0.02);
+            box(a, 0.09, 0.10, 0.11, M.boot, 0, -0.52, 0.03);          // glove
+            return a;
+        };
+        this.riderArmL = mkArm(-1); this.riderArmR = mkArm(1);
+        // legs: pivot at the hip, knees forward, boots on the pegs
+        const mkLeg = (sx) => {
+            const l = new THREE.Group();
+            l.position.set(sx * 0.17, -0.02, 0.02);
+            l.rotation.x = -0.7;
+            this.rider.add(l);
+            box(l, 0.13, 0.34, 0.15, M.suit, 0, -0.17, 0);
+            sph(l, 0.075, M.boot, 0, -0.34, 0.03, 1, 1, 1, 6);         // knee
+            box(l, 0.11, 0.30, 0.12, M.suit2, 0, -0.48, 0.02);
+            box(l, 0.12, 0.11, 0.26, M.boot, 0, -0.66, 0.06);          // boot
+            return l;
+        };
+        this.riderLegL = mkLeg(-1); this.riderLegR = mkLeg(1);
+
         // headlight (night)
         this.light = new THREE.SpotLight(0xffeecc, 0, 60, 0.5, 0.5, 1.2);
         this.light.position.set(0, 0.75, 0.9);
@@ -763,14 +910,14 @@ class Bike {
         const ws = THREE.MathUtils.clamp(this.weightShift || 0, -1, 1);
         this._wsVis = (this._wsVis || 0) + (ws - (this._wsVis || 0)) * Math.min(1, 8 * dt);
         const w = this._wsVis;
-        this.rider.position.z = -0.26 * w;                // hips: back/forward
-        this.rider.position.y = -Math.abs(w) * 0.07;      // crouch a bit
+        this.rider.position.z = -0.20 - 0.26 * w;         // hips: back/forward
+        this.rider.position.y = 0.78 - Math.abs(w) * 0.07; // crouch a bit
         this.riderTorso.rotation.x = 0.35 - (this.air ? 0.28 : 0) + this.pitch * 0.2 - w * 0.62;
         this.riderTorso.rotation.y = st * 0.35;
         if (this.riderHead) this.riderHead.rotation.x = -w * 0.35;
         if (this.riderArmL) {
-            this.riderArmL.rotation.x = 0.9 + w * 0.5;
-            this.riderArmR.rotation.x = 0.9 + w * 0.5;
+            this.riderArmL.rotation.x = -0.95 + w * 0.45;
+            this.riderArmR.rotation.x = -0.95 + w * 0.45;
         }
         this.riderLegL.rotation.x = -0.7 + Math.abs(this._drift || 0) * 1.1 - w * 0.35;
         this.riderLegR.rotation.x = -0.7 - w * 0.35;
