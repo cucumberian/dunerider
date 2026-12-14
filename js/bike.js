@@ -1,5 +1,7 @@
 // Motocross bike: spring suspension on deformable sand, traction, wheelies,
 // flips in the air, crashes. Simplified rigid body with 2 suspension wheels.
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
 function normAngle(a) {
     while (a > Math.PI) a -= Math.PI * 2;
     while (a < -Math.PI) a += Math.PI * 2;
@@ -30,6 +32,9 @@ class Bike {
         this.events = [];
         this.speedKmh = 0;
         this._gp = 0;                 // smoothed target pitch (kills voxel-step noise)
+        this._lastRight = new THREE.Vector3(1, 0, 0);
+        this._lastFwd = new THREE.Vector3(0, 0, 1);
+        this.stuckTime = 0;
         this.groundSm = [0, 0];       // stair-smoothed ground under each wheel
         this.wheelGy = [0, 0];
         this._gndSm = 0;              // smoothed ground under the bike center
@@ -81,6 +86,7 @@ class Bike {
         const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.45, 0.14), suitMat);
         legL.position.set(-0.22, 0.45, -0.35); legL.rotation.x = -0.7;
         const legR = legL.clone(); legR.position.x = 0.22;
+        this.riderLegL = legL; this.riderLegR = legR;
         this.rider.add(torso, head, armL, armR, legL, legR);
         this.riderTorso = torso;
         g.add(this.rider);
@@ -129,8 +135,15 @@ class Bike {
         this.vel.y -= CFG.G * h;
 
         const fwdFlat = this.fwdFlat(T.fwd);
-        const right = T.right.copy(this.up).cross(fwdFlat).normalize();
+        const right = T.right.copy(this.up).cross(fwdFlat);
+        if (right.lengthSq() < 0.09) {
+            right.copy(this._lastRight.lengthSq() > 0.5 ? this._lastRight
+                       : T.n0.set(1, 0, 0).cross(this.up));
+        }
+        right.normalize();
+        this._lastRight.copy(right);
         const fwd = T.fwd.copy(right).cross(this.up).normalize();
+        this._lastFwd.copy(fwd);
         const fwdP = T.fwdP.copy(fwd).multiplyScalar(Math.cos(this.pitch))
             .addScaledVector(this.up, Math.sin(this.pitch));
 
@@ -184,6 +197,9 @@ class Bike {
         if (contacts === 2 && this.vel.y < 1) {
             terrain.normal(this.pos.x, this.pos.z, T.n);
             this.up.lerp(T.n, Math.min(1, 5 * h)).normalize();
+        } else if (contacts === 0 && !this.crashed && this.vel.dot(this.up) > -3) {
+            // in flight the bike gently levels out (no wild basis swings)
+            this.up.lerp(WORLD_UP, Math.min(1, 1.6 * h)).normalize();
         }
 
         // slope along heading (from smoothed wheel heights), low-passed so
@@ -200,6 +216,20 @@ class Bike {
             if (this.crashTimer <= 0) {
                 this.crashed = false; this.roll = 0;
                 this.pitch = groundPitch; this.pitchRate = 0;
+                // reposition cleanly on the ground so the bike can't stay buried
+                const gy2 = terrain.height(this.pos.x, this.pos.z);
+                if (this.pos.y < gy2 + CFG.WHEEL_R + CFG.SUS_REST) {
+                    this.pos.y = gy2 + CFG.WHEEL_R + CFG.SUS_REST;
+                }
+                this._gndSm = terrain.height(this.pos.x, this.pos.z);
+                for (let w2 = 0; w2 < 2; w2++) {
+                    const s2 = w2 === 0 ? 1 : -1;
+                    this.groundSm[w2] = terrain.height(
+                        this.pos.x + fwdFlat.x * CFG.WHEELBASE / 2 * s2,
+                        this.pos.z + fwdFlat.z * CFG.WHEELBASE / 2 * s2);
+                    this.wheelGy[w2] = this.groundSm[w2];
+                }
+                this.vel.y = Math.max(this.vel.y, 0);
             }
         } else {
             // pitch control
@@ -228,18 +258,18 @@ class Bike {
             // steering
             const speed = this.vel.length();
             const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
-            const steerAuth = anyContact ? 1 : 0.35;
+            const steerAuth = anyContact ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 0.35;
             const targetYawRate = input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
                 (1 + speed * 0.015);
             this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
             this.yaw += this.yawRate * h;
-            const rollTarget = -input.steer * (0.28 + speed * 0.006) + lean * 0.25;
+            const rollTarget = -input.steer * (0.28 + speed * 0.006);
             this.roll += (rollTarget - this.roll) * Math.min(1, 5 * h);
 
             // engine + brake
             const grip = weather.gripMul() * (this.sink > 0.5 ? 0.7 : 1);
             const n = T.n; terrain.normal(this.pos.x, this.pos.z, n);
-            const climb = THREE.MathUtils.clamp(1 - (1 - n.y) * 2.2, 0.12, 1);
+            const climb = THREE.MathUtils.clamp(1 - (1 - n.y) * 1.1, 0.3, 1);
             if (this.contacts[1] && input.throttle > 0 && this.vel.dot(fwdFlat) < CFG.TOP_SPEED) {
                 let drive = CFG.ENGINE_ACC * input.throttle * grip * climb;
                 if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
@@ -253,7 +283,7 @@ class Bike {
             }
             // drag: aero + rolling + sinking into soft sand
             if (vLen > 0.02) {
-                const dragA = 0.008 * vLen * vLen + (anyContact ? CFG.SAND_DRAG * this.sink * (1 + weather.stormFactor) : 0);
+                const dragA = 0.0029 * vLen * vLen + (anyContact ? CFG.SAND_DRAG * this.sink * (0.4 + weather.stormFactor) : 0);
                 const dec = Math.min(dragA * h, vLen);
                 this.vel.addScaledVector(velH.normalize(), -dec);
             }
@@ -263,11 +293,12 @@ class Bike {
             if (input.brake > 0.4 && Math.abs(input.steer) > 0.3) latG *= 0.3;
             if (!this.contacts[1]) latG *= 0.55;
             const vSide = this.vel.dot(side);
+            this._drift = vSide / Math.max(1, this.vel.length());
             this.vel.addScaledVector(side, -vSide * Math.min(1, latG * h));
 
             // storm wind pushes the bike
-            this.vel.x += weather.wind.x * weather.stormFactor * 0.16 * h;
-            this.vel.z += weather.wind.z * weather.stormFactor * 0.16 * h;
+            this.vel.x += weather.wind.x * weather.stormFactor * 0.05 * h;
+            this.vel.z += weather.wind.z * weather.stormFactor * 0.05 * h;
 
             // hop
             if (input.hop && this.groundTime > 0) {
@@ -329,6 +360,20 @@ class Bike {
             }
         }
 
+        // stuck rescue: buried or pinned against a slope with throttle applied
+        if (!this.crashed && anyContact && input.throttle > 0 && this.vel.length() < 0.8) {
+            this.stuckTime += h;
+            if (this.stuckTime > 2) {
+                this.stuckTime = 0;
+                this.pos.addScaledVector(this.up, 1.6);
+                this._gndSm = terrain.height(this.pos.x, this.pos.z);
+                this.vel.set(fwdFlat.x * 2, 0, fwdFlat.z * 2);
+                this.pitch = groundPitch; this.roll = 0; this.pitchRate = 0;
+            }
+        } else {
+            this.stuckTime = 0;
+        }
+
         // trick bookkeeping: grounded means groundTime > 0 (hysteresis,
         // so momentary contact flicker doesn't count as landing)
         if (this.groundTime <= 0) {
@@ -379,7 +424,10 @@ class Bike {
     _updateMesh(dt) {
         const T = this._tmp;
         const fwdFlat = this.fwdFlat(T.fwd);
-        const right = T.right.copy(this.up).cross(fwdFlat).normalize();
+        const right = T.right.copy(this.up).cross(fwdFlat);
+        if (right.lengthSq() < 0.09) right.copy(this._lastRight);
+        right.normalize();
+        this._lastRight.copy(right);
         const fwdP = T.fwd.copy(right).cross(this.up).normalize()
             .multiplyScalar(Math.cos(this.pitch)).addScaledVector(this.up, Math.sin(this.pitch));
         const m = new THREE.Matrix4().makeBasis(right, this.up, fwdP);
@@ -393,9 +441,15 @@ class Bike {
         this.wheelRot += spd / CFG.WHEEL_R * dt * (this.contacts[1] ? 1 : 0.6);
         this.wheelF.rotation.x = this.wheelRot;
         this.wheelR.rotation.x = this.wheelRot;
-        this.bar.rotation.y = (this._steerVis || 0) * 0.35;
+        const st = this._steerVis || 0;
+        this.bar.rotation.y = st * 0.4;
+        // rider actively balances: leans into the turn, twists the torso,
+        // and stretches a leg out when sliding
+        this.rider.rotation.z = st * (0.3 + this.vel.length() * 0.004) - this.roll * 0.15;
         this.riderTorso.rotation.x = 0.35 - (this.air ? 0.5 : 0) + this.pitch * 0.2;
-        this.rider.rotation.z = -this.roll * 0.4;
+        this.riderTorso.rotation.y = st * 0.35;
+        this.riderLegL.rotation.x = -0.7 + Math.abs(this._drift || 0) * 1.1;
+        this.riderLegR.rotation.x = -0.7;
     }
 
     setSteerVis(s) { this._steerVis = s; }

@@ -38,7 +38,7 @@ class Weather {
         // wind direction drifts slowly, speed by state, plus gusts
         const drift = this.noise.n1(this.t * 0.02) * 6.28;
         const dirX = Math.cos(drift), dirZ = Math.sin(drift);
-        const baseSpeed = 3 + this.stormFactor * 17 + this.hazeFactor * 5;
+        const baseSpeed = 2.5 + this.stormFactor * 13 + this.hazeFactor * 4;
         this.gust = this.noise.n1(this.t * 0.6);
         const speed = baseSpeed * (0.6 + this.gust * 0.8) * (1 + this.stormFactor * 0.4);
         this.windSpeed = speed;

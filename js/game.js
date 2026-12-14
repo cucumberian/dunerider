@@ -8,6 +8,8 @@ class Game {
         this.trickTimer = 0;
         this.cameraMode = 0;
         this.cineAng = 0;
+        this.camDist = 5.6;
+        this.camHeight = 2.6;
     }
 
     init(onReady) {
@@ -53,14 +55,18 @@ class Game {
             KeyS: 'brake', ArrowDown: 'brake',
             KeyA: 'left', ArrowLeft: 'left',
             KeyD: 'right', ArrowRight: 'right',
-            KeyQ: 'leanBack', KeyE: 'leanFwd',
-            Space: 'hop', KeyR: 'reset', KeyC: 'cam',
+            ShiftLeft: 'leanBack', ShiftRight: 'leanBack', KeyF: 'leanFwd',
+            Space: 'hop', KeyR: 'reset', KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
         };
         window.addEventListener('keydown', (e) => {
             const k = map[e.code];
             if (k) { e.preventDefault(); this.keys[k] = true; }
             if (e.code === 'KeyR' && this.keys.reset) this._respawn();
-            if (e.code === 'KeyC' && this.keys.cam) this.cameraMode = (this.cameraMode + 1) % 3;
+            if (e.code === 'KeyC' && this.keys.cam) this.cameraMode = (this.cameraMode + 1) % 4;
+            if (e.code === 'KeyT') this.camDist = Math.max(3, this.camDist - 0.8);
+            if (e.code === 'KeyY') this.camDist = Math.min(16, this.camDist + 0.8);
+            if (e.code === 'KeyU') this.camHeight = Math.max(1.2, this.camHeight - 0.5);
+            if (e.code === 'KeyI') this.camHeight = Math.min(9, this.camHeight + 0.5);
         });
         window.addEventListener('keyup', (e) => {
             const k = map[e.code];
@@ -126,7 +132,14 @@ class Game {
         const want = new THREE.Vector3();
         const look = new THREE.Vector3();
 
-        if (this.cameraMode === 2) {
+        if (this.cameraMode === 3) {
+            // wheel-spoke view: tight over-the-shoulder cam
+            const fwd3 = new THREE.Vector3(Math.sin(b.yaw), 0, Math.cos(b.yaw));
+            want.copy(b.pos).addScaledVector(fwd3, -0.6).addScaledVector(b.up, 1.5);
+            look.copy(b.pos).addScaledVector(fwd3, 12).addScaledVector(b.up, 1.0);
+            this.camPos.lerp(want, 1 - Math.exp(-dt * 10));
+            this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
+        } else if (this.cameraMode === 2) {
             // cinematic: slow orbit to enjoy the alien scenery
             this.cineAng += dt * 0.14;
             want.copy(b.pos).add(new THREE.Vector3(
@@ -138,7 +151,7 @@ class Game {
             this.camPos.lerp(want, 1 - Math.exp(-dt * 2.2));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 2.2));
         } else {
-            const dist = (this.cameraMode ? 11 : 7.5) + spd * 0.06;
+            const dist = (this.cameraMode ? 9.5 : 6.8) + spd * 0.02;
             const height = (this.cameraMode ? 4.8 : 3.2) + b.airTime * 0.8;
             const behind = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
             want.copy(b.pos).addScaledVector(behind, dist).add(new THREE.Vector3(0, height, 0));

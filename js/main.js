@@ -19,6 +19,7 @@ window.addEventListener('load', () => {
         if (tokens.includes('auto') || tokens.includes('drive') || tokens.includes('cine')) begin();
         if (tokens.includes('drive')) window._drive = true;
         if (tokens.includes('night')) game.sky.time = 21.5;
+        if (tokens.includes('sunset')) game.sky.time = 18.6;
         if (tokens.includes('storm')) {
             const w = game.weather;
             w.state = 'STORM'; w.targetStorm = 1; w.targetHaze = 0.5;

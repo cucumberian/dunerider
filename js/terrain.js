@@ -11,6 +11,8 @@ class Terrain {
         this.MSIZE = 12;                  // micro-chunk size (fine voxels)
         this.MVS = 0.125;                 // micro voxel edge (fine steps)
         this.micro = new Map();
+        this.microQueue = [];
+        this.microQueued = new Set();
         this.CRES = 40;                   // full-res verts per chunk side
         this.microSeq = 0;
         this.base = new Float32Array(this.GN * this.GN);
@@ -142,6 +144,12 @@ class Terrain {
             }
         }
         return h;
+    }
+
+    _markCellDirty(gi, gj) {
+        const x = -this.HALF + gi * this.GSTEP, z = -this.HALF + gj * this.GSTEP;
+        const m = this.micro.get(Math.floor(x / this.MSIZE) + ',' + Math.floor(z / this.MSIZE));
+        if (m) m.dirty = true;
     }
 
     _finalizeWorld() {
@@ -431,8 +439,9 @@ class Terrain {
     }
 
     _buildRocks() {
-        const group = new THREE.Group();
         const N = this.noise;
+        const parts = [];
+        let totalV = 0, totalI = 0;
         for (const s of this.rockSpots) {
             const g = new THREE.IcosahedronGeometry(s.size, 1);
             const p = g.attributes.position;
@@ -441,13 +450,49 @@ class Terrain {
                 p.setXYZ(i, p.getX(i) * f, p.getY(i) * f * 0.8, p.getZ(i) * f);
             }
             g.computeVertexNormals();
-            const mesh = new THREE.Mesh(g, this.rockMaterial);
-            mesh.position.set(s.x, s.y + s.size * 0.12, s.z);
-            mesh.rotation.y = N._hash(s.x * 3, s.z * 3) * 6.28;
-            group.add(mesh);
+            parts.push({ g, s });
+            totalV += p.count;
+            totalI += g.index ? g.index.count : p.count;
         }
-        this.scene.add(group);
-        return group;
+        const pos = new Float32Array(totalV * 3), nor = new Float32Array(totalV * 3), col = new Float32Array(totalV * 3);
+        const idx = new Uint32Array(totalI);
+        const m4 = new THREE.Matrix4(), nm3 = new THREE.Matrix3(), v = new THREE.Vector3();
+        let vo = 0, io = 0;
+        for (const { g, s } of parts) {
+            const p = g.attributes.position, n = g.attributes.normal;
+            m4.makeRotationY(N._hash(s.x * 3, s.z * 3) * 6.28);
+            m4.setPosition(s.x, s.y + s.size * 0.12, s.z);
+            nm3.getNormalMatrix(m4);
+            const shade = 0.75 + N._hash(s.x, s.z) * 0.45;
+            for (let i = 0; i < p.count; i++) {
+                v.fromBufferAttribute(p, i).applyMatrix4(m4);
+                pos[vo * 3] = v.x; pos[vo * 3 + 1] = v.y; pos[vo * 3 + 2] = v.z;
+                v.fromBufferAttribute(n, i).applyMatrix3(nm3).normalize();
+                nor[vo * 3] = v.x; nor[vo * 3 + 1] = v.y; nor[vo * 3 + 2] = v.z;
+                col[vo * 3] = 0.55 * shade; col[vo * 3 + 1] = 0.47 * shade; col[vo * 3 + 2] = 0.42 * shade;
+                vo++;
+            }
+            if (g.index) {
+                const gi = g.index.array;
+                for (let i = 0; i < gi.length; i++) idx[io + i] = gi[i] + (vo - p.count);
+                io += gi.length;
+            } else {
+                // non-indexed geometry: triangles are consecutive verts
+                for (let i = 0; i < p.count; i++) idx[io + i] = (vo - p.count) + i;
+                io += p.count;
+            }
+            g.dispose();
+        }
+        const merged = new THREE.BufferGeometry();
+        merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        merged.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        merged.setIndex(new THREE.BufferAttribute(idx, 1));
+        const mat = this.rockMaterial;
+        mat.vertexColors = true;
+        const mesh = new THREE.Mesh(merged, mat);
+        this.scene.add(mesh);
+        return mesh;
     }
 
     // ---------------- sand deformation ----------------
@@ -470,9 +515,7 @@ class Terrain {
                                   : Math.min(target, CFG.TRACK_MAX * 0.7);
             const cx = Math.floor((i * gs) / this.CHUNK), cz = Math.floor((j * gs) / this.CHUNK);
             if (cx < this.nChunks && cz < this.nChunks) this.chunks[cz * this.nChunks + cx].dirty = true;
-            const mm = this.micro.get(Math.floor((-H + i * gs) / this.MSIZE) + ',' +
-                                      Math.floor((-H + j * gs) / this.MSIZE));
-            if (mm) mm.dirty = true;
+            this._markCellDirty(i, j);
         }
     }
 
@@ -495,19 +538,34 @@ class Terrain {
             if (ch.base) ch.base.visible = d <= 2;
             ch.lod.visible = d > 2 && d <= 6;
         }
-        // micro detail grid: 0.375m voxel blocks right around the bike
+        // micro detail grid: fine voxel blocks right around the bike,
+        // built gradually (max 2 per frame) to avoid hitches
         const mx = Math.floor(px / this.MSIZE), mz = Math.floor(pz / this.MSIZE);
+        const want = [];
         for (let dz = -1; dz <= 1; dz++) {
             for (let dx = -1; dx <= 1; dx++) {
                 const key = (mx + dx) + ',' + (mz + dz);
-                if (!this.micro.has(key)) {
-                    const x0 = (mx + dx) * this.MSIZE, z0 = (mz + dz) * this.MSIZE;
-                    const mesh = this._makeVoxelMesh(x0, z0, this.MSIZE, this.MVS);
-                    this._refreshVoxel(mesh);
-                    this.micro.set(key, { mesh, cx: mx + dx, cz: mz + dz, dirty: false, age: 0 });
-                    this.scene.add(mesh);
+                if (!this.micro.has(key)) want.push({ key, cx: mx + dx, cz: mz + dz });
+            }
+        }
+        if (want.length && this.microQueue.length < 12) {
+            for (const w of want) {
+                if (!this.microQueued.has(w.key)) {
+                    this.microQueued.add(w.key);
+                    this.microQueue.push(w);
                 }
             }
+        }
+        for (let made = 0; made < 2 && this.microQueue.length; made++) {
+            const w = this.microQueue.shift();
+            this.microQueued.delete(w.key);
+            if (this.micro.has(w.key) ||
+                Math.max(Math.abs(w.cx - mx), Math.abs(w.cz - mz)) > 1) continue;
+            const x0 = w.cx * this.MSIZE, z0 = w.cz * this.MSIZE;
+            const mesh = this._makeVoxelMesh(x0, z0, this.MSIZE, this.MVS);
+            this._refreshVoxel(mesh);
+            this.micro.set(w.key, { mesh, cx: w.cx, cz: w.cz, dirty: false, age: 0 });
+            this.scene.add(mesh);
         }
         for (const [key, m] of this.micro) {
             if (Math.max(Math.abs(m.cx - mx), Math.abs(m.cz - mz)) > 2) {
@@ -518,31 +576,39 @@ class Terrain {
         }
         for (const m of this.micro.values()) {
             m.age += dt;
-            if (!m.dirty && m.age < 0.08) continue;
+            if (!m.dirty && m.age < 0.15) continue;
             m.age = 0;
-            this._refreshVoxel(m.mesh);
-            m.dirty = false;
+            if (m.dirty) { this._refreshVoxel(m.mesh); m.dirty = false; }
         }
-        // staggered sand maintenance near the bike
+        // staggered sand maintenance near the bike: the world stays
+        // deterministic — cells only change when something actually changes
         for (const ch of this.chunks) {
             if (Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz)) > 2) continue;
             ch.age += dt;
-            if (!ch.dirty && ch.age < 0.12) continue;
-            const work = Math.min(ch.age, 0.25);
+            if (ch.age < 0.25) continue;
+            const work = Math.min(ch.age, 0.3);
             ch.age = 0;
             const gn = this.GN, n = this.CHUNK / this.GSTEP + 1;
-            // sand slowly settles back into ruts
+            let changed = false;
+            // tracks slowly settle; tiny residue snaps to exact zero
             const decay = Math.exp(-CFG.RELAX_RATE * work);
             for (let j = 0; j < n; j++) {
                 const gj = ch.gj0 + j;
                 for (let i = 0; i < n; i++) {
                     const k = gj * gn + ch.gi0 + i;
-                    if (this.delta[k] !== 0) this.delta[k] *= decay;
+                    const d0 = this.delta[k];
+                    if (d0 === 0) continue;
+                    const nv = d0 * decay;
+                    if (Math.abs(nv) < 5e-4) this.delta[k] = 0;
+                    else if (Math.abs(nv - d0) > 5e-4) {
+                        this.delta[k] = nv;
+                        changed = true;
+                        this._markCellDirty(ch.gi0 + i, gj);
+                    } else continue;
                 }
             }
-            ch.dirty = true;
-            // aeolian transport: windward slopes lose sand, lee slopes gain it
-            if (windStrength > 0.15) {
+            // aeolian transport only in haze/storm winds
+            if (windStrength > 0.4) {
                 const wl = Math.hypot(wind.x, wind.z) || 1;
                 const ux = wind.x / wl, uz = wind.z / wl;
                 const st = CFG.WIND_TRANSPORT * windStrength * work;
@@ -560,22 +626,18 @@ class Terrain {
                         const slope = (hUp - hDn) * 0.5;
                         let dd = -slope * st;
                         if ((dd > 0 && this.delta[k] > 0) || (dd < 0 && this.delta[k] < 0)) dd *= 0.35;
-                        const nv = THREE.MathUtils.clamp(this.delta[k] + dd, -CFG.MAX_DELTA, CFG.MAX_DELTA);
-                        if (Math.abs(nv - this.delta[k]) > 1e-4) { this.delta[k] = nv; ch.dirty = true; }
+                        const nv = THREE.MathUtils.clamp(this.delta[k] + dd, -CFG.WIND_MAX, CFG.WIND_MAX);
+                        if (Math.abs(nv - this.delta[k]) > 5e-4) {
+                            this.delta[k] = nv;
+                            changed = true;
+                            this._markCellDirty(gi, gj);
+                        }
                     }
                 }
             }
-            if (ch.dirty) {
+            if (changed) {
                 if (ch.base) this._refreshVoxel(ch.base);
                 this._refreshVoxel(ch.lod);
-                ch.dirty = false;
-                // sand changed here -> nearby micro blocks rebuild too
-                const m0x = Math.floor(ch.x0 / this.MSIZE), m1x = Math.floor((ch.x0 + this.CHUNK) / this.MSIZE);
-                const m0z = Math.floor(ch.z0 / this.MSIZE), m1z = Math.floor((ch.z0 + this.CHUNK) / this.MSIZE);
-                for (let a = m0x; a <= m1x; a++) for (let b2 = m0z; b2 <= m1z; b2++) {
-                    const mm = this.micro.get(a + ',' + b2);
-                    if (mm) mm.dirty = true;
-                }
             }
         }
     }

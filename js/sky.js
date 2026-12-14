@@ -1,4 +1,118 @@
 // Day/night cycle: sun & moon lights, sky/fog colors, stars.
+// Public-domain atmospheric scattering shader (Rayleigh + Mie):
+// github.com/wwwtyro/glsl-atmosphere — physical sunrises/sunsets.
+const ATMOS_GLSL = `
+#define PI 3.141592
+#define iSteps 20
+#define jSteps 8
+
+vec2 rsi(vec3 r0, vec3 rd, float sr) {
+    // ray-sphere intersection that assumes
+    // the sphere is centered at the origin.
+    // No intersection when result.x > result.y
+    float a = dot(rd, rd);
+    float b = 2.0 * dot(rd, r0);
+    float c = dot(r0, r0) - (sr * sr);
+    float d = (b*b) - 4.0*a*c;
+    if (d < 0.0) return vec2(1e5,-1e5);
+    return vec2(
+        (-b - sqrt(d))/(2.0*a),
+        (-b + sqrt(d))/(2.0*a)
+    );
+}
+
+vec3 atmosphere(vec3 r, vec3 r0, vec3 pSun, float iSun, float rPlanet, float rAtmos, vec3 kRlh, float kMie, float shRlh, float shMie, float g) {
+    // Normalize the sun and view directions.
+    pSun = normalize(pSun);
+    r = normalize(r);
+
+    // Calculate the step size of the primary ray.
+    vec2 p = rsi(r0, r, rAtmos);
+    if (p.x > p.y) return vec3(0,0,0);
+    p.y = min(p.y, rsi(r0, r, rPlanet).x);
+    float iStepSize = (p.y - p.x) / float(iSteps);
+
+    // Initialize the primary ray time.
+    float iTime = 0.0;
+
+    // Initialize accumulators for Rayleigh and Mie scattering.
+    vec3 totalRlh = vec3(0,0,0);
+    vec3 totalMie = vec3(0,0,0);
+
+    // Initialize optical depth accumulators for the primary ray.
+    float iOdRlh = 0.0;
+    float iOdMie = 0.0;
+
+    // Calculate the Rayleigh and Mie phases.
+    float mu = dot(r, pSun);
+    float mumu = mu * mu;
+    float gg = g * g;
+    float pRlh = 3.0 / (16.0 * PI) * (1.0 + mumu);
+    float pMie = 3.0 / (8.0 * PI) * ((1.0 - gg) * (mumu + 1.0)) / (pow(1.0 + gg - 2.0 * mu * g, 1.5) * (2.0 + gg));
+
+    // Sample the primary ray.
+    for (int i = 0; i < iSteps; i++) {
+
+        // Calculate the primary ray sample position.
+        vec3 iPos = r0 + r * (iTime + iStepSize * 0.5);
+
+        // Calculate the height of the sample.
+        float iHeight = length(iPos) - rPlanet;
+
+        // Calculate the optical depth of the Rayleigh and Mie scattering for this step.
+        float odStepRlh = exp(-iHeight / shRlh) * iStepSize;
+        float odStepMie = exp(-iHeight / shMie) * iStepSize;
+
+        // Accumulate optical depth.
+        iOdRlh += odStepRlh;
+        iOdMie += odStepMie;
+
+        // Calculate the step size of the secondary ray.
+        float jStepSize = rsi(iPos, pSun, rAtmos).y / float(jSteps);
+
+        // Initialize the secondary ray time.
+        float jTime = 0.0;
+
+        // Initialize optical depth accumulators for the secondary ray.
+        float jOdRlh = 0.0;
+        float jOdMie = 0.0;
+
+        // Sample the secondary ray.
+        for (int j = 0; j < jSteps; j++) {
+
+            // Calculate the secondary ray sample position.
+            vec3 jPos = iPos + pSun * (jTime + jStepSize * 0.5);
+
+            // Calculate the height of the sample.
+            float jHeight = length(jPos) - rPlanet;
+
+            // Accumulate the optical depth.
+            jOdRlh += exp(-jHeight / shRlh) * jStepSize;
+            jOdMie += exp(-jHeight / shMie) * jStepSize;
+
+            // Increment the secondary ray time.
+            jTime += jStepSize;
+        }
+
+        // Calculate attenuation.
+        vec3 attn = exp(-(kMie * (iOdMie + jOdMie) + kRlh * (iOdRlh + jOdRlh)));
+
+        // Accumulate scattering.
+        totalRlh += odStepRlh * attn;
+        totalMie += odStepMie * attn;
+
+        // Increment the primary ray time.
+        iTime += iStepSize;
+
+    }
+
+    // Calculate and return the final color.
+    return iSun * (pRlh * kRlh * totalRlh + pMie * kMie * totalMie);
+}
+
+#pragma glslify: export(atmosphere)
+`;
+
 class Sky {
     constructor(scene) {
         this.scene = scene;
@@ -33,6 +147,7 @@ class Sky {
             transparent: true, opacity: 0, fog: false,
         }));
         this.stars.frustumCulled = false;
+        this.stars.renderOrder = -90;
         scene.add(this.stars);
 
         // sun & moon discs
@@ -47,6 +162,7 @@ class Sky {
         this.moonDisc = disc(0xdfe6ff, 16);
 
         this.sunDir = new THREE.Vector3(0, 1, 0);
+        this._buildDome();
         this._buildGiant();
         this._sunI = 1;
         // color keyframes over the day
@@ -66,6 +182,61 @@ class Sky {
 
     // the gas giant this planet orbits on a low orbit: it hangs HUGE in the
     // sky, rings tilted, with several moons circling in the ring plane
+    // sky dome: per-vertex atmospheric scattering, planet far below
+    _buildDome() {
+        const geo = new THREE.SphereGeometry(3500, 36, 18);
+        const mat = new THREE.ShaderMaterial({
+            side: THREE.BackSide,
+            depthWrite: false,
+            uniforms: {
+                uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+                uSunI: { value: 22.0 },
+                uDayF: { value: 1.0 },
+            },
+            vertexShader: `
+                uniform vec3 uSunDir;
+                uniform float uSunI;
+                varying vec3 vColor;
+                varying vec3 vDir;
+                ` + ATMOS_GLSL + `
+                void main() {
+                    vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
+                    vec3 rd = normalize(wp - cameraPosition);
+                    vec3 r0 = cameraPosition - vec3(0.0, -6371000.0, 0.0);
+                    vColor = atmosphere(rd, r0, uSunDir, uSunI,
+                        6371000.0, 6471000.0,
+                        vec3(5.5e-6, 13.0e-6, 22.4e-6), 21e-6,
+                        8000.0, 1200.0, 0.758);
+                    vDir = rd;
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                varying vec3 vDir;
+                uniform float uDayF;
+                uniform vec3 uSunDir;
+                void main() {
+                    vec3 c = vColor;
+                    // analytic horizon haze fixes the undersampled dark band
+                    // and adds warm twilight glow around the sun's azimuth
+                    float hor = (1.0 - smoothstep(0.0, 0.05, abs(vDir.y))) * 0.7;
+                    vec3 sh = normalize(vec3(uSunDir.x, 0.0, uSunDir.z));
+                    float az = pow(max(dot(normalize(vec3(vDir.x, 0.0, vDir.z)), sh), 0.0), 6.0);
+                    vec3 warm = mix(vec3(0.22, 0.1, 0.07), vec3(1.0, 0.5, 0.22), uDayF);
+                    vec3 pale = mix(vec3(0.08, 0.08, 0.14), vec3(0.85, 0.8, 0.7), uDayF);
+                    vec3 haze = mix(pale, warm, az);
+                    c = mix(c, haze, hor * 0.85);
+                    gl_FragColor = vec4(c, 1.0);
+                }
+            `,
+        });
+        this.dome = new THREE.Mesh(geo, mat);
+        this.dome.frustumCulled = false;
+        this.dome.renderOrder = -100;
+        this.scene.add(this.dome);
+    }
+
     _buildGiant() {
         const c = document.createElement('canvas');
         c.width = 128; c.height = 64;
@@ -90,7 +261,7 @@ class Sky {
 
         this.giantGroup = new THREE.Group();
         this.giant = new THREE.Mesh(new THREE.SphereGeometry(750, 18, 12),
-            new THREE.MeshBasicMaterial({ map: tex, fog: false }));
+            new THREE.MeshLambertMaterial({ map: tex, fog: false }));
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
@@ -114,9 +285,9 @@ class Sky {
         const rg = new THREE.BufferGeometry();
         rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
         rg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
-        this.rings = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({
+        this.rings = new THREE.Mesh(rg, new THREE.MeshLambertMaterial({
             vertexColors: true, transparent: true, opacity: 0.85,
-            fog: false, side: THREE.DoubleSide, depthWrite: false,
+            fog: false, side: THREE.DoubleSide,
         }));
         this.rings.frustumCulled = false;
         this.rings.rotation.set(-0.55, 0.3, 0.15);
@@ -127,22 +298,26 @@ class Sky {
         this.moonPlane.rotation.copy(this.rings.rotation);
         this.giantGroup.add(this.moonPlane);
         this.moons = [];
+        // Kepler's third law: angular speed ~ orb^-1.5 (inner moons faster)
+        const KEPLER_K = 900;
         const mdefs = [
-            { r: 34, orb: 1150, sp: 0.016, col: 0xd8c8a8 },
-            { r: 22, orb: 1350, sp: 0.024, col: 0xb8a890 },
-            { r: 46, orb: 1550, sp: 0.011, col: 0xc8b090 },
-            { r: 18, orb: 950,  sp: 0.033, col: 0xa89878 },
+            { r: 34, orb: 1150, col: 0xd8c8a8 },
+            { r: 22, orb: 1350, col: 0xb8a890 },
+            { r: 46, orb: 1550, col: 0xc8b090 },
+            { r: 18, orb: 950,  col: 0xa89878 },
         ];
         for (let i = 0; i < mdefs.length; i++) {
             const d = mdefs[i];
             const moon = new THREE.Mesh(new THREE.SphereGeometry(d.r, 8, 6),
-                new THREE.MeshBasicMaterial({ color: d.col, fog: false }));
+                new THREE.MeshLambertMaterial({ color: d.col, fog: false }));
             moon.frustumCulled = false;
             this.moonPlane.add(moon);
-            this.moons.push({ mesh: moon, orb: d.orb, sp: d.sp, ang: Math.random() * 6.28 });
+            this.moons.push({ mesh: moon, orb: d.orb, sp: KEPLER_K / Math.pow(d.orb, 1.5),
+                              ang: Math.random() * 6.28 });
         }
         this.scene.add(this.giantGroup);
         this.giantDir = new THREE.Vector3(0, 0.5, -1);
+        this.orbitPhase = 1.2;
     }
 
     _sample(t) {
@@ -162,6 +337,7 @@ class Sky {
 
     update(dt, weather) {
         this.time = (this.time + dt * 24 / CFG.DAY_LENGTH) % 24;
+        this.orbitPhase = (this.orbitPhase + dt * Math.PI * 2 / 1800) % (Math.PI * 2);
         this.giant.rotation.y += dt * 0.03;
         for (const m of this.moons) m.ang += m.sp * dt;
         const th = (this.time / 24) * Math.PI * 2 - Math.PI / 2;
@@ -173,6 +349,10 @@ class Sky {
         this.sun.position.copy(this.sunDir).multiplyScalar(300);
         this.sun.color.copy(this._c.sun);
         this.sun.intensity = pal.sunI;
+        const dayF = THREE.MathUtils.clamp(elev * 4 + 0.12, 0.02, 1);
+        this.dome.material.uniforms.uSunDir.value.copy(this.sunDir);
+        this.dome.material.uniforms.uSunI.value = 1.5 + 20.5 * dayF;
+        this.dome.material.uniforms.uDayF.value = THREE.MathUtils.clamp(elev * 3.5 + 0.1, 0.03, 1);
         this.moon.position.copy(this.sunDir).multiplyScalar(-300);
         this.moon.position.y = Math.abs(this.moon.position.y);
         this.moon.intensity = this.nightFactor * 0.25;
@@ -193,16 +373,14 @@ class Sky {
     }
 
     updateVisuals(camera) {
-        const ang = this.time / 24 * Math.PI + 1.2;
+        this.dome.position.copy(camera.position);
+        const ang = this.orbitPhase;
         this.giantDir.set(Math.cos(ang) * 0.85, 0.42 + Math.sin(ang) * 0.3, -0.5).normalize();
         this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 1500);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
-            m.mesh.material.color.setScalar(0.5 + 0.55 * this._sunI);
         }
-        const glow = 0.32 + 0.75 * this._sunI;
-        this.giant.material.color.setScalar(glow);
-        this.rings.material.color.setScalar(glow * 0.9);
+
         this.stars.position.copy(camera.position);
         this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 2200);
         this.sunDisc.lookAt(camera.position);
