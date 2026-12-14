@@ -225,9 +225,10 @@ class Game {
         if (sh > 0.001) {
             this.camera.position.addScaledVector(up, (Math.random() - 0.5) * sh);
         }
-        this.camera.lookAt(this.camLook);
         // camera oriented by the radial from the planet's center of mass
+        // (must be set BEFORE lookAt)
         this.camera.up.copy(this.camera.position).normalize();
+        this.camera.lookAt(this.camLook);
     }
 
     _landmarks() {

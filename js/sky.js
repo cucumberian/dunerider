@@ -136,7 +136,8 @@ class Sky {
         const sp = new Float32Array(600 * 3);
         const SR = 2400;
         for (let i = 0; i < 600; i++) {
-            const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 0.95);
+            // uniform on the whole sphere: cos(theta) uniform in [-1, 1]
+            const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 2 - 1);
             sp[i * 3] = Math.sin(p) * Math.cos(t) * 6000;
             sp[i * 3 + 1] = Math.cos(p) * 6000;
             sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * 6000;

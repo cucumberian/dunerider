@@ -390,7 +390,7 @@ class Planet {
     // tiers: [columns per chunk side, radial voxel size]
     _tiers = [
         { cols: 48, vs: 0.25 },   // near: fine blocks around the bike
-        { cols: 16, vs: 1.0 },    // mid ring
+        { cols: 24, vs: 1.0 },    // mid ring
     ];
     _tierDist = [170, 800];
 
@@ -407,8 +407,11 @@ class Planet {
         g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vc * 2), 2));
         g.userData = { chunkKey: chunk.key, tier, cols, vs, maxQ };
         const cd = chunk.centerDir;
-        const arc = Math.acos(THREE.MathUtils.clamp(cd.dot(this.faces[chunk.f].a), -1, 1)) * this.R;
-        g.boundingSphere = new THREE.Sphere(cd.clone().multiplyScalar(this.R + 40), arc * 0.75 + 90);
+        // sphere must cover the CHUNK's own extent (~128 m), not its distance
+        // from the face center — otherwise near-face chunks get culled
+        const chunkArc = (this.CCELLS / this.N) * (Math.PI / 2) * this.R;
+        g.boundingSphere = new THREE.Sphere(cd.clone().multiplyScalar(this.R + 40),
+            chunkArc * 0.9 + 60);
         return new THREE.Mesh(g, this.material);
     }
 
