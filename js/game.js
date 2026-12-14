@@ -10,26 +10,32 @@ class Game {
         this.cineAng = 0;
     }
 
-    init() {
+    init(onReady) {
         const canvas = document.getElementById('scene');
         this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
         this.renderer.setPixelRatio(1);
         this.scene = new THREE.Scene();
-        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 3200);
+        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 4200);
 
         this.sky = new Sky(this.scene);
         this.weather = new Weather(42);
         this.terrain = new Terrain(this.scene, 7);
-        this.sand = new SandFX(this.scene, this.terrain);
-        this.bike = new Bike(this.scene, this.terrain);
-
-        this._bindInput();
-        this._resize();
-        window.addEventListener('resize', () => this._resize());
-        this.clock = new THREE.Clock();
-        this.camPos = new THREE.Vector3(0, 6, 310);
-        this.camLook = new THREE.Vector3();
-        this.shake = 0;
+        // world generation is batched so the page stays responsive
+        this.terrain.generate(() => {
+            this.sand = new SandFX(this.scene, this.terrain);
+            this.bike = new Bike(this.scene, this.terrain);
+            this._bindInput();
+            this._resize();
+            window.addEventListener('resize', () => this._resize());
+            this.clock = new THREE.Clock();
+            this.camPos = new THREE.Vector3(0, 6, 3010);
+            this.camLook = new THREE.Vector3();
+            this.shake = 0;
+            if (onReady) onReady();
+        }, (p) => {
+            const el = document.getElementById('genprog');
+            if (el) el.textContent = Math.round(p * 100) + '%';
+        });
     }
 
     _resize() {
@@ -68,11 +74,7 @@ class Game {
         i.throttle = K.throttle ? 1 : 0;
         i.brake = K.brake ? 1 : 0;
         i.steer = (K.left ? 1 : 0) - (K.right ? 1 : 0);
-        let lean = (K.leanBack ? 1 : 0) - (K.leanFwd ? 1 : 0);
-        if (!lean && !this.bike.contacts[0] && !this.bike.contacts[1]) {
-            lean = (K.throttle ? 1 : 0) - (K.brake ? 1 : 0);   // in air W/S pitch too
-        }
-        i.lean = lean;
+        i.lean = (K.leanBack ? 1 : 0) - (K.leanFwd ? 1 : 0);   // flips only on Q/E
         this.bike.setSteerVis(i.steer);
     }
 
@@ -177,6 +179,7 @@ class Game {
     start() {
         const loop = () => {
             requestAnimationFrame(loop);
+            try {
             let dt = Math.min(this.clock.getDelta(), 1 / 25);
             if (dt < 1e-4) dt = 1e-4;   // zero-interval frames break the physics
             this._readInput();
@@ -200,6 +203,14 @@ class Game {
                 if (this.trickTimer <= 0) document.getElementById('popup').className = '';
             }
             this.renderer.render(this.scene, this.camera);
+            } catch (e) {
+                if (!this._errLogged) {
+                    this._errLogged = true;
+                    console.error('LOOP ERROR:', e && (e.stack || e.message || e));
+                    const p = document.getElementById('popup');
+                    if (p) { p.textContent = 'ОШИБКА: ' + (e && e.message); p.className = 'bad show'; }
+                }
+            }
         };
         requestAnimationFrame(loop);
     }

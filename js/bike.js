@@ -94,7 +94,7 @@ class Bike {
         this.light.target = this.lightTarget;
         scene.add(g);
         this.wheelRot = 0;
-        this.place(0, 300, Math.PI);
+        this.place(0, 3000, Math.PI);
     }
 
     // put the bike on the ground at a spot (spawn / respawn)
@@ -215,6 +215,12 @@ class Bike {
             } else {
                 this.pitchRate += lean * 3.8 * h;
                 this.rotAcc += this.pitchRate * h;
+                // landing assist: level out gently when descending near the ground
+                const alt = this.pos.y - terrain.height(this.pos.x, this.pos.z)
+                    - CFG.WHEEL_R - CFG.SUS_MAX;
+                if (alt < 3 && this.vel.y < 0) {
+                    this.pitchRate += (this._gp - this.pitch) * 3 * h;
+                }
             }
             this.pitch += this.pitchRate * h;
             this.pitch = THREE.MathUtils.clamp(this.pitch, -1.1, 2.9);

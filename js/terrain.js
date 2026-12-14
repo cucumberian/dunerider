@@ -3,164 +3,200 @@ class Terrain {
     constructor(scene, seed) {
         this.scene = scene;
         this.noise = new Noise(seed);
-        this.SIZE = 1600;                 // meters per side
+        this.SIZE = 16000;                // meters per side
         this.HALF = this.SIZE / 2;
-        this.GSTEP = 2;                   // global grid step
-        this.GN = this.SIZE / this.GSTEP + 1;   // 801 verts per side
+        this.GSTEP = 8;                   // global data grid step
+        this.GN = this.SIZE / this.GSTEP + 1;   // 2001 verts per side
         this.CHUNK = 80;                  // chunk size in meters
-        this.VS = 1;                      // physics voxel quantization (meters)
+        this.MSIZE = 12;                  // micro-chunk size (fine voxels)
+        this.MVS = 0.125;                 // micro voxel edge (fine steps)
+        this.micro = new Map();
         this.CRES = 40;                   // full-res verts per chunk side
+        this.microSeq = 0;
         this.base = new Float32Array(this.GN * this.GN);
         this.delta = new Float32Array(this.GN * this.GN);  // deformable sand
         this.chunks = [];
         this.frame = 0;
-        this._generateHeights();
         this.material = this._makeMaterial();
         this.rockMaterial = this._makeRockMaterial();
+    }
+
+    // feature tables for the map layout
+    _makeFeatures() {
+        const N = this.noise;
+        const dunes = [];
+        for (let i = 0; i < 11; i++) {
+            dunes.push({ x: -7000 + i * 1400, z: Math.sin(i * 1.7) * 900,
+                         r: 700 + (i % 3) * 160, amp: 90 + (i % 4) * 18, ax: 0, az: -1 });
+        }
+        for (let i = 0; i < 9; i++) {
+            dunes.push({ x: -6200 + i * 1550, z: 4300 + Math.sin(i * 2.3 + 1) * 700,
+                         r: 520, amp: 55 + (i % 3) * 15, ax: -1, az: 0 });
+        }
+        for (let i = 0; i < 26; i++) {
+            dunes.push({ x: 3800 + N._hash(i, 7) * 4200, z: -6200 + N._hash(i, 13) * 11000,
+                         r: 420, amp: 60 + N._hash(i, 3) * 70, ax: 0, az: -1 });
+        }
+        const whoops = [];
+        for (let i = 0; i < 11; i++) whoops.push({ x: -300 + i * 60, z: 2650, r: 22, amp: 3.2 });
+        const kickers = [
+            { x: -420, z: 1700, r: 30, amp: 11, ax: 0, az: -1 },
+            { x:  420, z: 1700, r: 30, amp: 11, ax: 0, az:  1 },
+        ];
+        const ridges = [
+            { x: -2500, z: -6800, r: 1600, amp: 190, ax: 0, az: -1 },
+            { x:  1800, z: -7200, r: 1800, amp: 240, ax: 0, az: -1 },
+            { x:  5200, z: -6400, r: 1400, amp: 150, ax: 0, az: -1 },
+        ];
+        const canyon = { x1: 1500, z1: -9000, x2: 1700, z2: -5000, w: 110, d: 95 };
+        const bowl = { x: -4800, z: 4700, r: 1300, rim: 22, depth: 55 };
+        const pan = { x: 0, z: 3000, r: 600 };
+        const segDir = { x: canyon.x2 - canyon.x1, z: canyon.z2 - canyon.z1 };
+        return { dunes, whoops, kickers, ridges, canyon, bowl, pan, segDir,
+                 segLen2: segDir.x * segDir.x + segDir.z * segDir.z };
+    }
+
+    // height of one data-grid cell
+    _cellHeight(x, z, F) {
+        const N = this.noise;
+        let h = N.fbm(x * 0.0004, z * 0.0004, 3) * 26 + (N.fbm(x * 0.0013, z * 0.0013, 2) - 0.5) * 7;
+
+        const md = Math.hypot((x - 600) / 9500, (z + 7000) / 3300);
+        const mask = THREE.MathUtils.clamp(1 - md, 0, 1);
+        if (mask > 0) {
+            const m = mask * mask * (3 - 2 * mask);
+            h += Math.pow(N.fbm(x * 0.0006 + 31, z * 0.0006 - 8, 3), 2.4) * 380 * m;
+            for (let ri = 0; ri < F.ridges.length; ri++) {
+                const r = F.ridges[ri];
+                const dx = x - r.x, dz = z - r.z;
+                if (dx > r.r || dx < -r.r || dz > r.r || dz < -r.r) continue;
+                const dist = Math.hypot(dx, dz) / r.r;
+                if (dist < 1) {
+                    const tt = 1 - dist;
+                    const sd = (dx * r.ax + dz * r.az) / (Math.hypot(dx, dz) || 1);
+                    h += r.amp * tt * tt * tt * (0.75 + 0.55 * sd) * m;
+                }
+            }
+        }
+        {
+            const c = F.canyon;
+            let tt = ((x - c.x1) * F.segDir.x + (z - c.z1) * F.segDir.z) / F.segLen2;
+            tt = THREE.MathUtils.clamp(tt, 0, 1);
+            const cx = c.x1 + F.segDir.x * tt, cz = c.z1 + F.segDir.z * tt;
+            const d = Math.hypot(x - cx, z - cz) / c.w;
+            if (d < 1.6) {
+                const f = Math.max(0, 1 - d * d * 0.55);
+                h -= c.d * f * f;
+                if (h < 2) h = 2 + (2 - h) * 0.2;
+            }
+        }
+        for (let di = 0; di < F.dunes.length; di++) {
+            const dn = F.dunes[di];
+            const dx = x - dn.x;
+            if (dx > dn.r || dx < -dn.r) continue;
+            const dz = z - dn.z;
+            if (dz > dn.r || dz < -dn.r) continue;
+            const dist = Math.hypot(dx, dz);
+            if (dist < dn.r) {
+                const tt = 1 - dist / dn.r;
+                const sd = (dx * dn.ax + dz * dn.az) / (dist || 1);
+                h += dn.amp * tt * tt * (0.65 + 0.6 * sd);
+            }
+        }
+        {
+            const b = F.bowl;
+            const dx = x - b.x, dz = z - b.z;
+            if (dx > -b.r && dx < b.r && dz > -b.r && dz < b.r) {
+                const d = Math.hypot(dx, dz) / b.r;
+                if (d < 1) {
+                    const rimF = Math.exp(-Math.pow((d - 0.82) / 0.16, 2)) * b.rim;
+                    const inF = (d < 0.75) ? (1 - d / 0.75) : 0;
+                    h += rimF - b.depth * inF * inF;
+                }
+            }
+        }
+        for (let wi = 0; wi < F.whoops.length; wi++) {
+            const w = F.whoops[wi];
+            const dx = x - w.x, dz = z - w.z;
+            if (dx > w.r || dx < -w.r || dz > w.r || dz < -w.r) continue;
+            const d = Math.hypot(dx, dz) / w.r;
+            if (d < 1) h += w.amp * Math.pow(Math.cos(d * Math.PI * 0.5), 2);
+        }
+        for (let ki = 0; ki < F.kickers.length; ki++) {
+            const kk = F.kickers[ki];
+            const dx = x - kk.x, dz = z - kk.z;
+            if (dx > kk.r || dx < -kk.r || dz > kk.r || dz < -kk.r) continue;
+            const dist = Math.hypot(dx, dz);
+            if (dist < kk.r) {
+                const tt = 1 - dist / kk.r;
+                const sd = (dx * kk.ax + dz * kk.az) / (dist || 1);
+                h += kk.amp * tt * tt * (0.6 + 0.7 * sd);
+            }
+        }
+        {
+            const p = F.pan;
+            const d = Math.hypot(x - p.x, z - p.z) / p.r;
+            if (d < 1) {
+                const f = 1 - d * d;
+                h = h * (1 - f * 0.8) + 1.5 * f * 0.8;
+            }
+        }
+        return h;
+    }
+
+    _finalizeWorld() {
+        this._placeRockCollisions();
         this._buildChunks();
         this.rocks = this._buildRocks();
     }
 
-    // ---------------- map design ----------------
-    _generateHeights() {
-        const N = this.noise, H = this.HALF;
-        const gn = this.GN, gs = this.GSTEP;
-        const dunes = [];
-        // Great Dune Belt: huge asymmetric dunes across the middle
-        for (let i = 0; i < 11; i++) {
-            const x = -700 + i * 140;
-            const z = Math.sin(i * 1.7) * 90;
-            dunes.push({ x, z, r: 105 + (i % 3) * 25, amp: 30 + (i % 4) * 6, ax: 0, az: -1 });
-        }
-        // secondary belt to the south, smaller and staggered
-        for (let i = 0; i < 9; i++) {
-            const x = -620 + i * 155;
-            const z = 430 + Math.sin(i * 2.3 + 1) * 70;
-            dunes.push({ x, z, r: 80, amp: 18 + (i % 3) * 5, ax: -1, az: 0 });
-        }
-        // dune sea in the east
-        for (let i = 0; i < 14; i++) {
-            const x = 420 + N._hash(i, 7) * 340;
-            const z = -620 + N._hash(i, 13) * 1100;
-            dunes.push({ x, z, r: 70, amp: 12 + N._hash(i, 3) * 14, ax: 0, az: -1 });
-        }
-        // whoops line (rhythm section) near spawn
-        const whoops = [];
-        for (let i = 0; i < 11; i++) whoops.push({ x: -80 + i * 16, z: 265, r: 7.5, amp: 1.7 });
-        // facing kicker ramps for gap jumps
-        const kickers = [
-            { x: -42, z: 170, r: 9, amp: 3.4, ax: 0, az: -1 },
-            { x:  42, z: 170, r: 9, amp: 3.4, ax: 0, az:  1 },
-        ];
-        // mountain ridges (rockshield) in the north
-        const ridges = [
-            { x: -250, z: -680, r: 200, amp: 62, ax: 0, az: -1 },
-            { x:  180, z: -720, r: 230, amp: 78, ax: 0, az: -1 },
-            { x:  520, z: -640, r: 170, amp: 48, ax: 0, az: -1 },
-        ];
-        // canyon pass cutting through the shield
-        const canyon = { x1: 150, z1: -900, x2: 170, z2: -500, w: 26, d: 30 };
-        // crystal bowl crater
-        const bowl = { x: -480, z: 470, r: 140, rim: 7, depth: 16 };
-        // spawn pan: flat hard-packed basin
-        const pan = { x: 0, z: 300, r: 130 };
-
-        const segDir = { x: canyon.x2 - canyon.x1, z: canyon.z2 - canyon.z1 };
-        const segLen2 = segDir.x * segDir.x + segDir.z * segDir.z;
-
+    // synchronous generation (tests)
+    generateSync() {
+        const F = this._makeFeatures();
+        const gn = this.GN, gs = this.GSTEP, H = this.HALF;
         for (let gj = 0; gj < gn; gj++) {
             const z = -H + gj * gs;
             for (let gi = 0; gi < gn; gi++) {
-                const x = -H + gi * gs;
-                // gentle rolling base
-                let h = N.fbm(x * 0.004, z * 0.004, 4) * 9 + (N.fbm(x * 0.013, z * 0.013, 2) - 0.5) * 2.2;
-
-                // mountain shield: region mask + ridges + rocky noise
-                const md = Math.hypot((x - 60) / 950, (z + 700) / 330);
-                const mask = THREE.MathUtils.clamp(1 - md, 0, 1);
-                if (mask > 0) {
-                    const m = mask * mask * (3 - 2 * mask);
-                    h += Math.pow(N.fbm(x * 0.006 + 31, z * 0.006 - 8, 4), 2.4) * 120 * m;
-                    for (const r of ridges) {
-                        const d = Math.hypot(x - r.x, z - r.z) / r.r;
-                        if (d < 1) {
-                            const t = 1 - d;
-                            const sd = ((x - r.x) * r.ax + (z - r.z) * r.az) / (Math.hypot(x - r.x, z - r.z) || 1);
-                            h += r.amp * t * t * t * (0.75 + 0.55 * sd) * m;
-                        }
-                    }
-                }
-                // canyon floor through the shield
-                {
-                    let t = ((x - canyon.x1) * segDir.x + (z - canyon.z1) * segDir.z) / segLen2;
-                    t = THREE.MathUtils.clamp(t, 0, 1);
-                    const cx = canyon.x1 + segDir.x * t, cz = canyon.z1 + segDir.z * t;
-                    const d = Math.hypot(x - cx, z - cz) / canyon.w;
-                    if (d < 1.6) {
-                        const f = Math.max(0, 1 - d * d * 0.55);
-                        h -= canyon.d * f * f;
-                        if (h < 2) h = 2 + (2 - h) * 0.2;   // keep a rideable floor
-                    }
-                }
-                // giant dunes (asymmetric: steep lee face)
-                for (const d of dunes) {
-                    const dx = x - d.x, dz = z - d.z;
-                    const dist = Math.hypot(dx, dz);
-                    if (dist < d.r) {
-                        const t = 1 - dist / d.r;
-                        const sd = (dx * d.ax + dz * d.az) / (dist || 1);
-                        h += d.amp * t * t * (0.65 + 0.6 * sd);
-                    }
-                }
-                // crater bowl with a rim
-                {
-                    const d = Math.hypot(x - bowl.x, z - bowl.z) / bowl.r;
-                    if (d < 1) {
-                        const rimF = Math.exp(-Math.pow((d - 0.82) / 0.16, 2)) * bowl.rim;
-                        const inF = (d < 0.75) ? (1 - d / 0.75) : 0;
-                        h += rimF - bowl.depth * inF * inF;
-                    }
-                }
-                // whoops + kickers
-                for (const w of whoops) {
-                    const d = Math.hypot(x - w.x, z - w.z) / w.r;
-                    if (d < 1) h += w.amp * Math.pow(Math.cos(d * Math.PI * 0.5), 2);
-                }
-                for (const k of kickers) {
-                    const dx = x - k.x, dz = z - k.z;
-                    const dist = Math.hypot(dx, dz);
-                    if (dist < k.r) {
-                        const t = 1 - dist / k.r;
-                        const sd = (dx * k.ax + dz * k.az) / (dist || 1);
-                        h += k.amp * t * t * (0.6 + 0.7 * sd);
-                    }
-                }
-                // hard-packed flat pan around spawn (also grips better)
-                {
-                    const d = Math.hypot(x - pan.x, z - pan.z) / pan.r;
-                    if (d < 1) {
-                        const f = 1 - d * d;
-                        h = h * (1 - f * 0.8) + 1.5 * f * 0.8;
-                    }
-                }
-                this.base[gj * gn + gi] = h;
+                this.base[gj * gn + gi] = this._cellHeight(-H + gi * gs, z, F);
             }
         }
-        this._placeRockCollisions();
+        this._finalizeWorld();
+    }
+
+    // batched generation keeping the page responsive, with progress 0..1
+    generate(onDone, onProgress) {
+        const F = this._makeFeatures();
+        const gn = this.GN, gs = this.GSTEP, H = this.HALF;
+        let gj = 0;
+        const step = () => {
+            const t0 = performance.now();
+            while (gj < gn && performance.now() - t0 < 28) {
+                const z = -H + gj * gs;
+                for (let gi = 0; gi < gn; gi++) {
+                    this.base[gj * gn + gi] = this._cellHeight(-H + gi * gs, z, F);
+                }
+                gj++;
+            }
+            if (onProgress) onProgress(gj / gn);
+            if (gj < gn) setTimeout(step, 0);
+            else {
+                this._finalizeWorld();
+                if (onDone) onDone();
+            }
+        };
+        setTimeout(step, 0);
     }
 
     // boulders become solid bumps in the heightfield so the bike can't drive through
     _placeRockCollisions() {
         const N = this.noise, H = this.HALF, gn = this.GN, gs = this.GSTEP;
         this.rockSpots = [];
-        for (let i = 0; i < 110; i++) {
-            const x = (N._hash(i, 101) * 2 - 1) * (H - 60);
-            const z = (N._hash(i, 202) * 2 - 1) * (H - 60);
+        for (let i = 0; i < 300; i++) {
+            const x = (N._hash(i, 101) * 2 - 1) * (H - 80);
+            const z = (N._hash(i, 202) * 2 - 1) * (H - 80);
+            if (Math.hypot(x, z - 3000) < 700) continue;
+            const size = 2.5 + N._hash(i, 303) * 6.5;
             const y = this.base[this._gi(x, z)];
-            // avoid spawn pan and deep mountains
-            if (Math.hypot(x, z - 300) < 150) continue;
-            const size = 1.6 + N._hash(i, 303) * 4.5;
-            // stamp a bump
             const r = size * 1.25, amp = size * 0.75;
             const i0 = Math.max(0, Math.floor((x - r + H) / gs)), i1 = Math.min(gn - 1, Math.ceil((x + r + H) / gs));
             const j0 = Math.max(0, Math.floor((z - r + H) / gs)), j1 = Math.min(gn - 1, Math.ceil((z + r + H) / gs));
@@ -200,12 +236,12 @@ class Terrain {
 
     _colHq(fx, fz, vs) { return this._quant(this._colAt(fx, fz), vs); }
 
-    // ground height: top of the 1m voxel column containing the point
+    // ground height: smooth, fully position-based (visual blocks are just
+    // a quantized view of the same field, deviation < half a block)
     height(x, z) {
-        const c = Math.floor((x + this.HALF) / this.VS), d = Math.floor((z + this.HALF) / this.VS);
-        if (c < 0 || d < 0 || c >= (this.SIZE / this.VS) || d >= (this.SIZE / this.VS)) return 0;
-        const fx = (c + 0.5) * this.VS / this.GSTEP, fz = (d + 0.5) * this.VS / this.GSTEP;
-        return this._quant(this._colAt(fx, fz), this.VS);
+        const fx = (x + this.HALF) / this.GSTEP, fz = (z + this.HALF) / this.GSTEP;
+        if (fx < 0 || fz < 0 || fx > this.GN - 1 || fz > this.GN - 1) return 0;
+        return this._colAt(fx, fz);
     }
 
     // smooth normal from raw heights (no voxel steps in the physics)
@@ -279,17 +315,16 @@ class Terrain {
                     gj0: (cz * this.CHUNK) / this.GSTEP,
                     dirty: true, age: Math.random() * 0.4,
                 };
-                ch.fine = null;   // 1m voxels, allocated near the bike
-                ch.base = null;   // 2m voxels, mid ring
-                ch.lod = this._makeVoxelMesh(ch, 8);
+                ch.base = null;   // 2m voxels, allocated near the bike
+                ch.lod = this._makeVoxelMesh(ch.x0, ch.z0, this.CHUNK, 4);
                 this.chunks.push(ch);
                 this.scene.add(ch.lod);
             }
         }
     }
 
-    _makeVoxelMesh(ch, vs) {
-        const ncols = this.CHUNK / vs;
+    _makeVoxelMesh(x0, z0, size, vs) {
+        const ncols = Math.round(size / vs);
         const maxQ = ncols * ncols * 3;      // tops + realistic wall budget
         const g = new THREE.BufferGeometry();
         const vc = maxQ * 4;
@@ -304,10 +339,10 @@ class Terrain {
             idx[o + 3] = b + 2; idx[o + 4] = b + 1; idx[o + 5] = b + 3;
         }
         g.setIndex(new THREE.BufferAttribute(idx, 1));
-        g.userData = { vs, ncols, maxQ };
-        g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 35, 0), 140);
+        g.userData = { vs, ncols, maxQ, x0, z0, size };
+        g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 60, 0), size * 1.6 + 80);
         const mesh = new THREE.Mesh(g, this.material);
-        mesh.position.set(ch.x0 + this.CHUNK / 2, 0, ch.z0 + this.CHUNK / 2);
+        mesh.position.set(x0 + size / 2, 0, z0 + size / 2);
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
         mesh.visible = false;
@@ -315,12 +350,12 @@ class Terrain {
     }
 
     // rebuild the block mesh of one chunk from quantized column heights
-    _refreshVoxel(mesh, ch) {
+    _refreshVoxel(mesh) {
         const g = mesh.geometry, u = g.userData;
-        const vs = u.vs, ncols = u.ncols, maxQ = u.maxQ, gn = this.GN;
+        const vs = u.vs, ncols = u.ncols, maxQ = u.maxQ, gn = this.GN, ch = u;
         const pos = g.attributes.position.array, nor = g.attributes.normal.array;
         const col = g.attributes.color.array, uv = g.attributes.uv.array;
-        const half = this.CHUNK / 2;
+        const half = u.size / 2;
         const N = this.noise;
         let q = 0;
         // CCW quad emitter: BL, BR, TL, TR + outward normal
@@ -435,6 +470,9 @@ class Terrain {
                                   : Math.min(target, CFG.TRACK_MAX * 0.7);
             const cx = Math.floor((i * gs) / this.CHUNK), cz = Math.floor((j * gs) / this.CHUNK);
             if (cx < this.nChunks && cz < this.nChunks) this.chunks[cz * this.nChunks + cx].dirty = true;
+            const mm = this.micro.get(Math.floor((-H + i * gs) / this.MSIZE) + ',' +
+                                      Math.floor((-H + j * gs) / this.MSIZE));
+            if (mm) mm.dirty = true;
         }
     }
 
@@ -445,27 +483,45 @@ class Terrain {
         for (const ch of this.chunks) {
             const d = Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz));
             // lazy tier allocation: 1m blocks under the bike, 2m mid ring
-            if (d <= 1 && !ch.fine) {
-                ch.fine = this._makeVoxelMesh(ch, 1);
-                this.scene.add(ch.fine);
-                ch.dirty = true;
-            } else if (d > 1 && ch.fine) {
-                this.scene.remove(ch.fine);
-                ch.fine.geometry.dispose();
-                ch.fine = null;
-            }
             if (d <= 2 && !ch.base) {
-                ch.base = this._makeVoxelMesh(ch, 2);
+                ch.base = this._makeVoxelMesh(ch.x0, ch.z0, this.CHUNK, 1);
+                this._refreshVoxel(ch.base);
                 this.scene.add(ch.base);
-                ch.dirty = true;
             } else if (d > 2 && ch.base) {
                 this.scene.remove(ch.base);
                 ch.base.geometry.dispose();
                 ch.base = null;
             }
-            if (ch.fine) ch.fine.visible = d <= 1;
-            if (ch.base) ch.base.visible = d > 1;
-            ch.lod.visible = d > 2 && d <= 4;
+            if (ch.base) ch.base.visible = d <= 2;
+            ch.lod.visible = d > 2 && d <= 6;
+        }
+        // micro detail grid: 0.375m voxel blocks right around the bike
+        const mx = Math.floor(px / this.MSIZE), mz = Math.floor(pz / this.MSIZE);
+        for (let dz = -1; dz <= 1; dz++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                const key = (mx + dx) + ',' + (mz + dz);
+                if (!this.micro.has(key)) {
+                    const x0 = (mx + dx) * this.MSIZE, z0 = (mz + dz) * this.MSIZE;
+                    const mesh = this._makeVoxelMesh(x0, z0, this.MSIZE, this.MVS);
+                    this._refreshVoxel(mesh);
+                    this.micro.set(key, { mesh, cx: mx + dx, cz: mz + dz, dirty: false, age: 0 });
+                    this.scene.add(mesh);
+                }
+            }
+        }
+        for (const [key, m] of this.micro) {
+            if (Math.max(Math.abs(m.cx - mx), Math.abs(m.cz - mz)) > 2) {
+                this.scene.remove(m.mesh);
+                m.mesh.geometry.dispose();
+                this.micro.delete(key);
+            }
+        }
+        for (const m of this.micro.values()) {
+            m.age += dt;
+            if (!m.dirty && m.age < 0.08) continue;
+            m.age = 0;
+            this._refreshVoxel(m.mesh);
+            m.dirty = false;
         }
         // staggered sand maintenance near the bike
         for (const ch of this.chunks) {
@@ -510,10 +566,16 @@ class Terrain {
                 }
             }
             if (ch.dirty) {
-                if (ch.fine) this._refreshVoxel(ch.fine, ch);
-                if (ch.base) this._refreshVoxel(ch.base, ch);
-                this._refreshVoxel(ch.lod, ch);
+                if (ch.base) this._refreshVoxel(ch.base);
+                this._refreshVoxel(ch.lod);
                 ch.dirty = false;
+                // sand changed here -> nearby micro blocks rebuild too
+                const m0x = Math.floor(ch.x0 / this.MSIZE), m1x = Math.floor((ch.x0 + this.CHUNK) / this.MSIZE);
+                const m0z = Math.floor(ch.z0 / this.MSIZE), m1z = Math.floor((ch.z0 + this.CHUNK) / this.MSIZE);
+                for (let a = m0x; a <= m1x; a++) for (let b2 = m0z; b2 <= m1z; b2++) {
+                    const mm = this.micro.get(a + ',' + b2);
+                    if (mm) mm.dirty = true;
+                }
             }
         }
     }

@@ -10,7 +10,7 @@ class SandFX {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
         this.points = new THREE.Points(g, new THREE.PointsMaterial({
-            color: 0xd9b26a, size: 0.55, transparent: true, opacity: 0.85,
+            color: 0xd9b26a, size: 0.28, transparent: true, opacity: 0.5,
             depthWrite: false, sizeAttenuation: true,
         }));
         this.points.frustumCulled = false;

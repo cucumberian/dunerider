@@ -64,9 +64,9 @@ class Sky {
         this._c = { sky: new THREE.Color(), fog: new THREE.Color(), sun: new THREE.Color() };
     }
 
-    // the gas giant this planet orbits, with rings, hanging in the sky
+    // the gas giant this planet orbits on a low orbit: it hangs HUGE in the
+    // sky, rings tilted, with several moons circling in the ring plane
     _buildGiant() {
-        // banded planet texture
         const c = document.createElement('canvas');
         c.width = 128; c.height = 64;
         const ctx = c.getContext('2d');
@@ -89,13 +89,13 @@ class Sky {
         tex.magFilter = tex.minFilter = THREE.NearestFilter;
 
         this.giantGroup = new THREE.Group();
-        this.giant = new THREE.Mesh(new THREE.SphereGeometry(130, 14, 10),
+        this.giant = new THREE.Mesh(new THREE.SphereGeometry(750, 18, 12),
             new THREE.MeshBasicMaterial({ map: tex, fog: false }));
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
         // rings: flat bands of vertex-colored quads
-        const NB = 8, SEG = 26, r0 = 170, r1 = 305;
+        const NB = 9, SEG = 30, r0 = 1000, r1 = 1750;
         const pos = [], col = [];
         const bandCol = [[0.85, 0.72, 0.5], [0.6, 0.45, 0.32], [0.75, 0.62, 0.45], [0.5, 0.4, 0.3]];
         for (let b = 0; b < NB; b++) {
@@ -121,6 +121,26 @@ class Sky {
         this.rings.frustumCulled = false;
         this.rings.rotation.set(-0.55, 0.3, 0.15);
         this.giantGroup.add(this.rings);
+
+        // moons sharing the ring plane
+        this.moonPlane = new THREE.Group();
+        this.moonPlane.rotation.copy(this.rings.rotation);
+        this.giantGroup.add(this.moonPlane);
+        this.moons = [];
+        const mdefs = [
+            { r: 34, orb: 1150, sp: 0.016, col: 0xd8c8a8 },
+            { r: 22, orb: 1350, sp: 0.024, col: 0xb8a890 },
+            { r: 46, orb: 1550, sp: 0.011, col: 0xc8b090 },
+            { r: 18, orb: 950,  sp: 0.033, col: 0xa89878 },
+        ];
+        for (let i = 0; i < mdefs.length; i++) {
+            const d = mdefs[i];
+            const moon = new THREE.Mesh(new THREE.SphereGeometry(d.r, 8, 6),
+                new THREE.MeshBasicMaterial({ color: d.col, fog: false }));
+            moon.frustumCulled = false;
+            this.moonPlane.add(moon);
+            this.moons.push({ mesh: moon, orb: d.orb, sp: d.sp, ang: Math.random() * 6.28 });
+        }
         this.scene.add(this.giantGroup);
         this.giantDir = new THREE.Vector3(0, 0.5, -1);
     }
@@ -143,6 +163,7 @@ class Sky {
     update(dt, weather) {
         this.time = (this.time + dt * 24 / CFG.DAY_LENGTH) % 24;
         this.giant.rotation.y += dt * 0.03;
+        for (const m of this.moons) m.ang += m.sp * dt;
         const th = (this.time / 24) * Math.PI * 2 - Math.PI / 2;
         this.sunDir.set(Math.cos(th), Math.sin(th), 0.35).normalize();
         const elev = Math.max(0, this.sunDir.y);
@@ -173,8 +194,12 @@ class Sky {
 
     updateVisuals(camera) {
         const ang = this.time / 24 * Math.PI + 1.2;
-        this.giantDir.set(Math.cos(ang) * 0.9, 0.3 + Math.sin(ang) * 0.42, -0.55).normalize();
-        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 1600);
+        this.giantDir.set(Math.cos(ang) * 0.85, 0.42 + Math.sin(ang) * 0.3, -0.5).normalize();
+        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 1500);
+        for (const m of this.moons) {
+            m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
+            m.mesh.material.color.setScalar(0.5 + 0.55 * this._sunI);
+        }
         const glow = 0.32 + 0.75 * this._sunI;
         this.giant.material.color.setScalar(glow);
         this.rings.material.color.setScalar(glow * 0.9);

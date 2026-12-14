@@ -35,5 +35,5 @@ const CFG = {
 
     // PS1 look
     RENDER_SCALE: 0.34,  // internal render resolution scale
-    SNAP: 1.0 / 160.0,   // vertex snapping in screen space
+    SNAP: 1.0 / 320.0,   // vertex snapping in screen space
 };
