@@ -56,6 +56,7 @@ class Bike {
         this._tmp = { n: new THREE.Vector3(), n0: new THREE.Vector3(), rad: new THREE.Vector3(), w: new THREE.Vector3(), right: new THREE.Vector3(), fwd: new THREE.Vector3(),
                       fwdP: new THREE.Vector3(), off: new THREE.Vector3(), w: new THREE.Vector3(),
                       wp: new THREE.Vector3(), wd: new THREE.Vector3(), nW: new THREE.Vector3(),
+                      up0: new THREE.Vector3(), upAx: new THREE.Vector3(),
                       velH: new THREE.Vector3(), side: new THREE.Vector3() };
         this._buildMesh(scene);
     }
@@ -137,6 +138,15 @@ class Bike {
         this.wheelieTime = 0; this.stoppieTime = 0; this.wheelieAwarded = false;
         this.groundTime = 0.3;
         this._noCrash = 0.7;      // grace period after a spawn: no landing crash
+        // the smoothed up-axis target must be reset too, otherwise the chassis
+        // keeps chasing the slope it had BEFORE the respawn: the up axis swings
+        // tens of degrees, the heading is re-projected with it and the bike sets
+        // off in a completely different direction
+        this._upT = this._upT || new THREE.Vector3();
+        this._upT.copy(this.up);
+        this._gp = 0; this._slopeF = 0; this._slopeR = 0;
+        this.sink = 0; this.weightShift = 0; this._wsVis = 0;
+        this.stuckTime = 0;
         // Start both wheels on the SAME ground the chassis was placed on. When
         // they were seeded from their own probe points, a spawn next to a cliff
         // left the smoothed ground 15 m below the bike: no contact, no throttle,
@@ -268,6 +278,11 @@ class Bike {
         const anyContact = contacts > 0;
         if (anyContact) this.groundTime = 0.3; else this.groundTime -= h;
 
+        // snapshot the up axis: the heading has to turn WITH it, otherwise the
+        // course slides sideways every time the surface normal changes (which
+        // made the bike ride off a perfectly straight uphill ramp)
+        const upBefore = T.up0.copy(this.up);
+
         // Stance frame. ONE source of truth: the up axis is the surface normal
         // under the bike (smoothed in time), never a hand-built 4-probe normal.
         // Mixing a 4-probe normal into `up` while the pitch came from the wheel
@@ -300,6 +315,20 @@ class Bike {
             // in flight the bike gently levels out toward the planet radial
             T.n0.copy(this.pos).normalize();
             this.up.lerp(T.n0, Math.min(1, 1.6 * h)).normalize();
+        }
+
+        // carry the heading along with the frame rotation
+        {
+            const dUp = upBefore.angleTo(this.up);
+            if (dUp > 1e-5) {
+                const ax = T.upAx.crossVectors(upBefore, this.up);
+                if (ax.lengthSq() > 1e-10) {
+                    this.heading.applyAxisAngle(ax.normalize(), dUp);
+                }
+            }
+            this.heading.addScaledVector(this.up, -this.heading.dot(this.up));
+            if (this.heading.lengthSq() < 1e-8) this.heading.copy(T.right);
+            this.heading.normalize();
         }
 
         // slope along heading (from smoothed wheel heights), low-passed so
@@ -376,17 +405,30 @@ class Bike {
                 // his weight (Shift = back = nose up / backflip, Space = forward
                 // = nose down / frontflip) and dies out when he comes back to
                 // neutral.
-                this.pitchRate += this.weightShift * 4.6 * h;
-                this.pitchRate -= this.pitchRate * (lean !== 0 ? 0.25 : 2.5) * h;
-                this.pitchRate = THREE.MathUtils.clamp(this.pitchRate, -9, 9);
+                // One flip per jump, and it stops by itself: a rider rotates the
+                // bike through ~360 deg and then pulls out. Letting the rotation
+                // free-run (the old behaviour) spun the bike endlessly around
+                // its axis every time Shift stayed down.
+                const turned = Math.abs(this.pitch - (this._flipBase === undefined ? 0 : this._flipBase));
+                const budget = Math.PI * 1.86;      // ~335 deg, leaves room to level out
+                // strong, immediate rotation (a rider throws the bike around in
+                // ~0.8 s) and no damping at all while the input is held — the
+                // old 5.4 rad/s^2 with damping took over a second just to get
+                // up to speed, so flips died in mid-air.
+                if (turned < budget) this.pitchRate += this.weightShift * 15 * h;
+                else this.pitchRate -= this.pitchRate * 9 * h;
+                if (lean === 0) this.pitchRate -= this.pitchRate * 2.6 * h;
+                this.pitchRate = THREE.MathUtils.clamp(this.pitchRate, -7.6, 7.6);
                 this.rotAcc += this.pitchRate * h;
                 // landing assist: level out gently when descending near the ground
                 const alt = this.pos.length()
                     - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z)
                     - CFG.WHEEL_R - CFG.SUS_MAX;
-                if (alt < 3 && this.vel.dot(this.up) < 0) {
+                if (alt < 2.2 && this.vel.dot(this.up) < 0) {
                     const miss = normAngle(this._gp - this.pitch);
-                    if (Math.abs(miss) < 1.0) this.pitchRate += miss * 3 * h;
+                    // only helps when the bike is already nearly level — it must
+                    // never brake a flip that is still in progress
+                    if (Math.abs(miss) < 0.9) this.pitchRate += miss * 2.6 * h;
                 }
             }
             this.pitch += this.pitchRate * h;
@@ -558,7 +600,10 @@ class Bike {
         // trick bookkeeping: grounded means groundTime > 0 (hysteresis,
         // so momentary contact flicker doesn't count as landing)
         if (this.groundTime <= 0) {
-            if (!this.air) { this.air = true; this.airTime = 0; this.rotAcc = 0; }
+            if (!this.air) {
+                this.air = true; this.airTime = 0; this.rotAcc = 0;
+                this._flipBase = this.pitch;    // attitude when the wheels left
+            }
             this.airTime += h;
             // world position of the centre of gravity, taken in the AIR attitude
             // (it is what decides whether the touchdown is balanced or not)

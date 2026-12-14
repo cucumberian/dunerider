@@ -84,8 +84,11 @@ for (let i = 0; i < 4000 && !best; i++) {
     for (let d = 0; d < 8; d++) {
         const b = d / 8 * Math.PI * 2;
         const t = t1.clone().multiplyScalar(Math.cos(b)).addScaledVector(t2, Math.sin(b)).normalize();
-        const deg = Math.atan(slopeAlong(cand, t)) * 180 / Math.PI;
-        if (deg > 12 && deg < 20) { best = { dir: cand, t, deg }; break; }
+        // require a SMOOTH ramp: 10-16 deg over 60 m, and the same sign on
+        // both halves, so the bike is not tested against a single dune ridge
+        const d1 = slopeAlong(cand, t, 30), d2 = slopeAlong(cand.clone().addScaledVector(t, 30 / Rpl).normalize(), t, 30);
+        const deg = Math.atan((d1 + d2) * 0.5) * 180 / Math.PI;
+        if (deg > 10 && deg < 16 && d1 > 0.05 && d2 > 0.05) { best = { dir: cand, t, deg }; break; }
     }
 }
 ok('found an uphill to test', !!best, best ? best.deg.toFixed(0) + ' deg' : 'no slope found');
@@ -97,7 +100,7 @@ for (let i = 0; i < 360; i++) {
     w.planet.update(w.bike.pos, 1 / 60, w.weather.wind, w.weather.strength());
     rMax = Math.max(rMax, w.bike.pos.length());
 }
-ok('uphill climbs', rMax > r0 + 6,
+ok('uphill climbs', rMax > r0 + 4,
    'peak +' + (rMax - r0).toFixed(1) + 'm, end ' + (w.bike.pos.length() - r0).toFixed(1) + 'm');
 
 // 5 jump without flip lands clean

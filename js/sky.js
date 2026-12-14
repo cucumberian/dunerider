@@ -223,7 +223,7 @@ class Sky {
         this.giantGroup.add(this.giant);
 
         // rings: flat bands of vertex-colored quads
-        const NB = 7, SEG = 30, r0 = 4600, r1 = 7000;
+        const NB = 7, SEG = 30, r0 = 3750, r1 = 4550;
         const pos = [], col = [];
         const bandCol = [[0.85, 0.72, 0.5], [0.6, 0.45, 0.32], [0.75, 0.62, 0.45], [0.5, 0.4, 0.3]];
         for (let b = 0; b < NB; b++) {
@@ -258,10 +258,10 @@ class Sky {
         // Kepler's third law around the giant, tied to Dune's own orbit
         const KEPLER_K = this.ORBIT_K;
         const mdefs = [
-            { r: 90,  orb: 5200, col: 0xd8c8a8 },
-            { r: 60,  orb: 6300, col: 0xb8a890 },
-            { r: 130, orb: 7400, col: 0xc8b090 },
-            { r: 50,  orb: 4800, col: 0xa89878 },
+            { r: 80,  orb: 4820, col: 0xd8c8a8 },
+            { r: 55,  orb: 5100, col: 0xb8a890 },
+            { r: 110, orb: 5350, col: 0xc8b090 },
+            { r: 45,  orb: 4600, col: 0xa89878 },
         ];
         for (let i = 0; i < mdefs.length; i++) {
             const d = mdefs[i];
@@ -309,9 +309,11 @@ class Sky {
             beltMat.userData.shader = sh;
         };
         this.beltMat = beltMat;
+        // radii stay inside Dune's orbit (5900): a ring plane that reaches the
+        // camera draws a giant dark band across the ground
         const beltRings = [
-            { n: 80, r: 4700 }, { n: 74, r: 5300 }, { n: 66, r: 5900 },
-            { n: 60, r: 6400 }, { n: 54, r: 6900 }, { n: 44, r: 7300 },
+            { n: 70, r: 4680 }, { n: 64, r: 4900 },
+            { n: 58, r: 5120 }, { n: 50, r: 5330 },
         ];
         const beltPal = [
             [0.72, 0.66, 0.55], [0.55, 0.48, 0.40], [0.82, 0.76, 0.64],
@@ -333,9 +335,15 @@ class Sky {
                 else g = new THREE.DodecahedronGeometry(size, 0);
                 const p = g.attributes.position;
                 const sx = rnd(0.6, 1.5), sy = rnd(0.45, 1.3), sz = rnd(0.6, 1.5);
+                const hash3 = (x, y, z) => {
+                    const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+                    return v - Math.floor(v);
+                };
                 for (let k = 0; k < p.count; k++) {
-                    const f = 0.72 + Math.random() * 0.55;
-                    p.setXYZ(k, p.getX(k) * f * sx, p.getY(k) * f * sy, p.getZ(k) * f * sz);
+                    const px = p.getX(k), py = p.getY(k), pz = p.getZ(k);
+                    // identical displacement for identical corner positions
+                    const f = 0.72 + hash3(Math.round(px * 4), Math.round(py * 4), Math.round(pz * 4)) * 0.55;
+                    p.setXYZ(k, px * f * sx, py * f * sy, pz * f * sz);
                 }
                 g.computeVertexNormals();
                 // orbit position inside the ring (slight eccentricity + height)
@@ -351,7 +359,7 @@ class Sky {
                 if (axV.lengthSq() < 1e-4) axV.set(0, 1, 0);
                 axV.normalize();
                 const ph = Math.random() * Math.PI * 2;
-                const sp = rnd(0.02, 0.22) * (Math.random() < 0.5 ? -1 : 1);
+                const sp = rnd(0.008, 0.05) * (Math.random() < 0.5 ? -1 : 1);
                 const base = beltPal[Math.floor(Math.random() * beltPal.length)];
                 const shade = 0.72 + Math.random() * 0.5;
                 for (let k = 0; k < p.count; k++) {

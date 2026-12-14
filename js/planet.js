@@ -185,6 +185,14 @@ class Planet {
         // desert ripple texture: two scales of waviness
         h += (N.fbm3(p.x * 16 + 3, p.y * 16, p.z * 16 - 5, 2) - 0.5) * 2.4;
         h += (N.fbm3(p.x * 48, p.y * 48 + 7, p.z * 48, 2) - 0.5) * 0.7;
+        // MICRO RELIEF the mesh can actually carry: ~10 m wind ripples with a
+        // noise-modulated amplitude, on top of the shader-scale grain. These
+        // read as real sand waves in silhouette and in the lighting.
+        if (this.duneWind) {
+            const amp = 0.10 + 0.20 * N.fbm3(p.x * 9 + 2, p.y * 9, p.z * 9 - 3, 2);
+            h += Math.sin(p.dot(this.duneWind) * this.R * 0.62) * amp;
+        }
+        h += (N.fbm3(p.x * 120, p.y * 120 + 5, p.z * 120, 1) - 0.5) * 0.55;
         // dune seas: ridged noise inside two great-circle belts
         const d1 = p.dot(this.axisDunes1), d2 = p.dot(this.axisDunes2);
         const belt1 = Math.exp(-Math.pow((Math.abs(d1 - 0.45)) / 0.16, 2));
@@ -229,7 +237,7 @@ class Planet {
                 // flipped sign on deep cuts, so the canyon floor became a +15 m
                 // ridge — an invisible wall in the middle of the canyon that no
                 // rider could see or climb.
-                if (h < 2) h = 2 - (2 - h) * 0.2;
+                if (h < 2) h = 2 - (2 - h) * 0.42;
             }
         }
         // craters
@@ -425,7 +433,12 @@ class Planet {
         const img = ctx.createImageData(64, 64);
         const nz = new Noise(1234);
         for (let p = 0; p < 64 * 64; p++) {
-            const v = 205 + nz.n2(p % 64, (p / 64) | 0) * 50;
+            const x = p % 64, y = (p / 64) | 0;
+            // wind streaks: noise stretched along one axis, plus grain
+            const streak = nz.n2(x * 0.5, y * 0.07) * 26;
+            const grain = nz.n2(x * 1.9 + 11, y * 1.9 + 7) * 26;
+            const speck = nz.n2(x * 4.3, y * 4.3) > 0.82 ? -22 : 0;
+            const v = 196 + streak + grain + speck;
             img.data[p * 4] = v; img.data[p * 4 + 1] = v * 0.9;
             img.data[p * 4 + 2] = v * 0.72; img.data[p * 4 + 3] = 255;
         }
@@ -470,13 +483,25 @@ class Planet {
                      float wl = length(wd);
                      if (wl > 0.001) {
                          wd /= wl;
-                         vec3 ridge = cross(wn, wd);          // ridge line
-                         float ph = dot(wn, uRipWind) * 2600.0;
-                         float fade = 1.0 - smoothstep(24.0, 130.0, length(vViewPosition));
-                         float r1 = cos(ph * 1.35 + sin(ph * 0.21) * 1.6);
-                         float r2 = cos(ph * 3.10 + 1.9);
-                         normal = normalize(normal - wd * fade * (r1 * 0.30 + r2 * 0.12)
-                                            - ridge * fade * r2 * 0.05);
+                         vec3 ridge = cross(wn, wd);
+                         float arc = dot(wn, uRipWind) * 2600.0;   // metres along the wind
+                         float fade = 1.0 - smoothstep(45.0, 300.0, length(vViewPosition));
+                         // three wind-aligned ripple trains: 4.6 m / 1.9 m / 0.8 m,
+                         // each phase-modulated by the coarser one so the crests
+                         // are not laser-straight
+                         float a1 = cos(arc * 1.36 + sin(arc * 0.23) * 1.8);
+                         float a2 = cos(arc * 3.30 + a1 * 0.55 + 1.3);
+                         float a3 = cos(arc * 7.90 + a2 * 0.45);
+                         // crest height breaks up along the ridge line
+                         float br = 0.62 + 0.38 * sin(arc * 0.31 + dot(vWPos, vec3(0.31, 0.17, 0.23)) * 0.6);
+                         float amp = (a1 * 0.40 + a2 * 0.18 + a3 * 0.07) * br;
+                         // isotropic fine grain (2-3 m blobs) so the sand is not
+                         // a perfect set of stripes up close
+                         vec3 gp = vWPos * 2.3;
+                         float grain = sin(gp.x * 2.7 + gp.z * 1.9) * sin(gp.y * 3.1 + gp.x * 1.3);
+                         normal = normalize(normal - wd * fade * amp
+                                            - wd * fade * grain * 0.05
+                                            - ridge * fade * a3 * 0.05);
                      }
                  }`
             );
@@ -533,7 +558,10 @@ class Planet {
         const vx = F.v.x, vy = F.v.y, vz = F.v.z;
         const pos = g.attributes.position.array, nor = g.attributes.normal.array;
         const col = g.attributes.color.array, uv = g.attributes.uv.array;
-        const W = cols + 2;
+        // halo is TWO extra corners per side: the outermost corner of the mesh
+        // must still have a neighbour on both sides, otherwise its normal is
+        // one-sided and every chunk edge shows up as a hard lighting seam
+        const W = cols + 4;
         let dX = u.dX, dY = u.dY, dZ = u.dZ;
         if (!dX) {
             dX = u.dX = new Float32Array(W * W);

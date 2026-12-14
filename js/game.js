@@ -14,6 +14,7 @@ class Game {
         // free-look rig: hold V (or the right mouse button) and move the mouse
         // to orbit the view around the bike without touching the controls
         this.lookYaw = 0; this.lookPitch = 0; this._rmb = false;
+        this.lookMode = false;     // X: sticky direction adjust of the CURRENT camera
         this._lookTmp = new THREE.Vector3(); this._lookTmp2 = new THREE.Vector3();
         this._lookAxis = new THREE.Vector3(); this._lookRel = new THREE.Vector3();
         // free camera frame (relative to the planet surface, not world axes)
@@ -104,7 +105,7 @@ class Game {
                 return;
             }
             // hold V or the right mouse button to look around
-            if (!(this.keys.look || this._rmb || this.keys.camLock)) return;
+            if (!(this.keys.look || this._rmb || this.lookMode || this.keys.camLock)) return;
             this.lookYaw -= e.movementX * 0.005;
             this.lookPitch = THREE.MathUtils.clamp(this.lookPitch - e.movementY * 0.004, -0.55, 0.95);
         });
@@ -129,9 +130,9 @@ class Game {
             KeyS: 'brake', ArrowDown: 'brake',
             KeyA: 'left', ArrowLeft: 'left',
             KeyD: 'right', ArrowRight: 'right',
-            ShiftLeft: 'leanBack', ShiftRight: 'leanBack', Space: 'leanFwd', KeyR: 'reset',
-            Space: 'hop', KeyR: 'reset', KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
-            KeyV: 'look', KeyX: 'freeCam', KeyZ: 'camLock',
+            ShiftLeft: 'leanBack', ShiftRight: 'leanBack', Space: 'leanFwd', KeyF: 'hop', KeyR: 'reset',
+            KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
+            KeyV: 'look', KeyX: 'lookToggle', KeyG: 'freeCam', KeyZ: 'camLock',
         };
         window.addEventListener('keydown', (e) => {
             const k = map[e.code];
@@ -139,8 +140,14 @@ class Game {
             if (e.code === 'KeyR' && this.keys.reset) this._respawn();
             // C cycles the three ride cameras: behind / further back / cinematic
             if (e.code === 'KeyC' && this.keys.cam) this._setCamMode((this.cameraMode + 1) % 3);
-            // X toggles the observational free camera
-            if (e.code === 'KeyX' && this.keys.freeCam) {
+            // X: adjust the direction of the CURRENT camera with the mouse;
+            // pressing it again puts the camera back where it was
+            if (e.code === 'KeyX' && this.keys.lookToggle) {
+                this.lookMode = !this.lookMode;
+                if (!this.lookMode) { this.lookYaw = 0; this.lookPitch = 0; }
+            }
+            // G toggles the observational free camera
+            if (e.code === 'KeyG' && this.keys.freeCam) {
                 this._setCamMode(this.cameraMode === 3 ? (this._freePrev || 0) : 3);
             }
             if (e.code === 'KeyT') this.camDist = Math.max(3, this.camDist - 0.8);
@@ -297,7 +304,7 @@ class Game {
             this._lockOn = false;
             this.camPos.copy(this._lockPos);   // let the follow rig glide back
         }
-        const held = !!(this.keys.look || this._rmb || lockHeld);
+        const held = !!(this.keys.look || this._rmb || lockHeld || this.lookMode);
         if (!held) {
             const k = Math.exp(-dt * 3.2);
             this.lookYaw *= k; this.lookPitch *= k;
@@ -418,7 +425,7 @@ class Game {
                 if (salt > 0.965) { r = 235; gg = 226; bb2 = 205; }
                 else if (bd > 0.95) { const band = Math.floor(h / 14) % 2; r = band ? 158 : 199; gg = band ? 102 : 133; bb2 = band ? 77 : 97; }
                 else if (h > 120 || mtn > 0.72) { const s2 = Math.min(1, h / 320); r = 150 - 30 * s2; gg = 130 - 30 * s2; bb2 = 115 - 25 * s2; }
-                else if (h < 0) { r = 178; gg = 130; bb2 = 74; }
+                else if (h < -2) { r = 200; gg = 152; bb2 = 92; }
                 else if (dunes > 0.35) { r = 226; gg = 178; bb2 = 104; }
                 let shade = 0.78 + Math.min(0.45, h / 260);
                 // day/night, from the same sun as the world
