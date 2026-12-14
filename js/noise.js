@@ -4,10 +4,12 @@ class Noise {
         this.seed = seed >>> 0;
     }
     _hash(x, y) {
-        let h = (x * 374761393 + y * 668265263 + this.seed * 2246822519) >>> 0;
-        h = (h ^ (h >> 13)) >>> 0;
-        h = Math.imul(h, 1274126177) >>> 0;
-        return ((h ^ (h >> 16)) >>> 0) / 4294967296;
+        // same unsigned-shift fix as _h3 (see there)
+        let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) +
+                 Math.imul(this.seed | 0, 2246822519)) | 0;
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        h = Math.imul(h ^ (h >>> 16), 2246822519);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
     }
     n2(x, y) {
         const xi = Math.floor(x), yi = Math.floor(y);
@@ -28,11 +30,16 @@ class Noise {
     // smooth 1D noise drifting over time (for wind gusts)
     n1(t) { return this.n2(t, 17.31); }
     _h3(x, y, z) {
-        let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) +
-                 Math.imul(z, 2246822519) + this.seed * 1013904223) >>> 0;
-        h = (h ^ (h >> 13)) >>> 0;
-        h = Math.imul(h, 1274126177) >>> 0;
-        return ((h ^ (h >> 16)) >>> 0) / 4294967296;
+        // NOTE: the shifts must be UNSIGNED. With `>>` the sign bit leaked into
+        // the mix and the hash only ever produced values in [0, 0.5): fbm3 came
+        // out in 0.04..0.46, so every `pow(noise, k)` feature (mountains, dune
+        // ridges, rock outcrops) was silently built at a fraction of the
+        // intended height and thresholds like `noise > 0.58` never matched.
+        let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) +
+                 Math.imul(z | 0, 2246822519) + Math.imul(this.seed | 0, 1013904223)) | 0;
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        h = Math.imul(h ^ (h >>> 16), 2246822519);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
     }
     n3(x, y, z) {
         const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);

@@ -68,6 +68,7 @@ class Game {
         this.camera.aspect = window.innerWidth / window.innerHeight;
         this.camera.updateProjectionMatrix();
         this.terrain.setSnapRes(w, h);
+        if (this.sand) this.sand.setScale(h, this.camera.fov);
     }
 
     _setCamMode(m) {

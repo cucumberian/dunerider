@@ -1,7 +1,7 @@
 // Global tuning constants for the whole game.
 const CFG = {
     // world / terrain
-    PLANET_N: 1024,      // cube-face grid resolution (override with #n=384)
+    PLANET_N: 768,       // cube-face grid resolution (override with #n=1024)
     TILE: 96,            // tile size in meters
     RES: 64,             // verts per tile side (RES+1 x RES+1 grid)
     VIEW_TILES: 4,       // radius in tiles around player -> (2*4+1)^2 = 81 tiles

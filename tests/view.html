@@ -118,27 +118,14 @@ window.addEventListener('load', () => {
       }
       // local solar time: 10:30 is morning everywhere on the day side
       g.sky.time = 10.5;
-      g._setCamMode(4);
-      const up = g.bike.pos.clone().normalize();
-      const t1 = new THREE.Vector3(1,0,0).cross(up).normalize();
-      const t2 = new THREE.Vector3().crossVectors(up, t1);
-      const mode = P.get('m') || 'high';
-      let dir;
-      if (mode === 'high') {
-        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, +(P.get('h')||60)).addScaledVector(t1, +(P.get('o')||0));
-        dir = new THREE.Vector3().copy(up).multiplyScalar(-0.62).addScaledVector(t1, 0.78).normalize();
-      } else if (mode === 'low') {
-        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, 5).addScaledVector(t2, -26);
-        dir = t2.clone().multiplyScalar(0.9).addScaledVector(up, -0.12).normalize();
-      } else if (mode === 'near') {
-        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, 2.2).addScaledVector(t1, 9);
-        dir = t1.clone().multiplyScalar(-1).addScaledVector(up, -0.18).normalize();
-      } else if (mode === 'ride') {
-        g.freeCam.pos.copy(g.bike.pos).addScaledVector(up, 2.6).addScaledVector(t2, -7);
-        dir = t2.clone().multiplyScalar(0.85).addScaledVector(up, -0.2).normalize();
-      }
-      g.freeCam.yaw = Math.atan2(dir.x, dir.z);
-      g.freeCam.pitch = Math.asin(dir.y);
+      // use the normal FOLLOW camera (dist/height from the URL) — no free-cam
+      // angle juggling, so screenshots always show the bike and the terrain
+      g.cameraMode = 0;
+      g.camDist = +(P.get('d') || 7);
+      g.camHeight = +(P.get('hh') || 3.5);
+      g.camPos.copy(g.bike.pos).addScaledVector(g.bike.up, g.camHeight)
+        .addScaledVector(g.bike.fwdFlat(new THREE.Vector3()), -g.camDist);
+      g.camLook.copy(g.bike.pos).addScaledVector(g.bike.up, 0.6);
       document.title = 'CAM chunks=' + g.terrain.chunks.size + ' q=' + g.terrain.buildQueue.length;
     }, 3000);
   }, 100);
