@@ -518,10 +518,14 @@ class Worm {
         // tail cap vertex: rounded end tapering back along the body tangent
         const tc = (N * RG + 1) * 3;
         const tailR = this._segRadius(N - 1);
-        const t1 = this._v3.copy(pts[N - 1]).sub(pts[N - 2]);
+        // NOTE: use _v/_v2, NOT _v3 — hcap is an alias of _v3 and is still
+        // needed below for the maw position. Overwriting it shoved the maw to
+        // the tail and, with the same-vector t1 alias, stretched the tail cap
+        // vertex to ~7 planet radii (a spike into the sky).
+        const t1 = this._v.copy(pts[N - 1]).sub(pts[N - 2]);
         if (t1.lengthSq() < 1e-10) t1.copy(t0);
         t1.normalize();
-        const tcap = this._v3.copy(pts[N - 1]).addScaledVector(t1, tailR * 0.55);
+        const tcap = this._v2.copy(pts[N - 1]).addScaledVector(t1, tailR * 0.55);
         pos[tc] = tcap.x; pos[tc + 1] = tcap.y; pos[tc + 2] = tcap.z;
         const uvc = geo.attributes.uv.array;
         uvc[(N * RG + 1) * 2] = 0.5;
