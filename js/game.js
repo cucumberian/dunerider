@@ -443,6 +443,7 @@ class Game {
             this._miniOffCtx = this._miniOff.getContext('2d');
         }
         const img = this._miniImg, data = img.data;
+        const hArr = this._miniH || (this._miniH = new Float32Array(S * S));
         const t = this.terrain, b = this.bike;
         const sky = this.sky;
         // ---- Mercator world map ------------------------------------------
@@ -473,6 +474,7 @@ class Game {
                       spin.z * sl + (e1.z * cs + e2.z * sn) * cl).normalize();
                 const o = (py * S + px) * 4;
                 const h = t.radiusAtXYZ(d.x, d.y, d.z) - t.R;
+                hArr[py * S + px] = h;
                 let r = 214, gg = 164, bb2 = 96;
                 const salt = d.dot(t.dirSalt), bd = d.dot(t.dirBadland);
                 const dunes = Math.max(
@@ -498,9 +500,65 @@ class Game {
                 let shade = 0.78 + Math.min(0.45, h / 260);
                 const lit = d.dot(sunDir);
                 const dayF = THREE.MathUtils.smoothstep(lit, -0.10, 0.14);
-                shade *= 0.24 + 0.76 * dayF;
+                // eclipses: the giant / planets / moons can cover the sun for
+                // this spot on Dune — a dark shadow patch on the day side
+                let ecl = 1;
+                if (dayF > 0.01 && sky.shadowAtDir) ecl = sky.shadowAtDir(d);
+                shade *= 0.24 + 0.76 * dayF * (0.10 + 0.90 * ecl);
                 data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;
+            }
+        }
+        // ---- sun shadows of the relief ------------------------------------
+        // march toward the sun using the heights already sampled above (no
+        // extra height-field queries): mountains and dunes near the
+        // terminator cast dark shadows that read on the map
+        const msD = this._msD || (this._msD = new THREE.Vector3());
+        const msT = this._msT || (this._msT = new THREE.Vector3());
+        const msS = this._msS || (this._msS = new THREE.Vector3());
+        const Rpl = t.R;
+        const steps = [140, 340, 760];
+        for (let py = 0; py < S; py++) {
+            const v = (py / (S - 1)) * 2 - 1;
+            const my = -v * myMax;
+            const lat = 2 * Math.atan(Math.exp(my)) - Math.PI / 2;
+            const cl = Math.cos(lat), sl = Math.sin(lat);
+            for (let px = 0; px < S; px++) {
+                const idx = py * S + px, o = idx * 4;
+                const lon = ((px / (S - 1)) * 2 - 1) * Math.PI;
+                const cs = Math.cos(lon), sn = Math.sin(lon);
+                msD.set(spin.x * sl + (e1.x * cs + e2.x * sn) * cl,
+                        spin.y * sl + (e1.y * cs + e2.y * sn) * cl,
+                        spin.z * sl + (e1.z * cs + e2.z * sn) * cl).normalize();
+                const sinEl = msD.dot(sunDir);
+                if (sinEl <= 0.03) continue;
+                const elev = Math.asin(Math.min(1, sinEl));
+                if (elev > 1.0) continue;
+                msT.copy(sunDir).addScaledVector(msD, -sinEl);
+                const tl = msT.length();
+                if (tl < 1e-4) continue;
+                msT.multiplyScalar(1 / tl);
+                const rLocal = Rpl + hArr[idx];
+                let blocked = false;
+                for (let k = 0; k < steps.length; k++) {
+                    const ang = steps[k] / Rpl;
+                    if (ang >= elev * 0.96) break;
+                    const ca = Math.cos(ang), sa = Math.sin(ang);
+                    msS.copy(msD).multiplyScalar(ca).addScaledVector(msT, sa).normalize();
+                    const la = Math.asin(THREE.MathUtils.clamp(msS.dot(spin), -1, 1));
+                    if (Math.abs(la) >= LATMAX) continue;
+                    const lo = Math.atan2(msS.dot(e2), msS.dot(e1));
+                    const sx = Math.round((lo / Math.PI + 1) * 0.5 * (S - 1));
+                    const lmy = Math.log(Math.tan(Math.PI / 4 + la / 2)) / myMax;
+                    const sy = Math.round((0.5 - lmy * 0.5) * (S - 1));
+                    if (sx < 0 || sx >= S || sy < 0 || sy >= S) continue;
+                    const hs = hArr[sy * S + sx];
+                    const rayR = rLocal * Math.sin(elev) / Math.sin(elev - ang);
+                    if (Rpl + hs > rayR) { blocked = true; break; }
+                }
+                if (blocked) {
+                    data[o] *= 0.42; data[o + 1] *= 0.42; data[o + 2] *= 0.42;
+                }
             }
         }
         // upscale to the on-screen canvas with nearest filtering (pixel look)

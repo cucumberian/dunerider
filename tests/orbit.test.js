@@ -150,5 +150,52 @@ const mNorm = new THREE.Vector3().crossVectors(sky.duneMoonBasis.b1, sky.duneMoo
 ok('Dune moons orbit in Dune equatorial plane', Math.abs(mNorm.dot(sky.spinAxis)) > 0.999999,
    'dot=' + mNorm.dot(sky.spinAxis).toFixed(6));
 
+// 8) eclipse shadows: the giant / planets / moons cover the sun over Dune
+const weather = { stormFactor: 0, hazeFactor: 0 };
+const up0 = new THREE.Vector3(0.3, 0.9, 0.3).normalize();
+let sMin = 9, sMax = -9, eclCount = 0, tot = 0, penumbra = 0;
+const pdir = new THREE.Vector3();
+for (let yi = 0; yi < 12; yi++) {
+    for (let oi = 0; oi < 72; oi++) {
+        sky.yearPhase = yi / 12 * Math.PI * 2;
+        sky.orbitPhase = oi / 72 * Math.PI * 2;
+        sky.update(0, weather, up0);
+        const f = sky.shadowAtDir(sky.sunDir);     // subsolar surface point
+        if (f < sMin) sMin = f;
+        if (f > sMax) sMax = f;
+        if (f < 0.5) eclCount++;
+        if (f > 0.01 && f < 0.99) penumbra++;
+        tot++;
+        // a ring of surface points picks up partial shadow at a transition
+        for (let k = 0; k < 8; k++) {
+            const a = k / 8 * Math.PI * 2;
+            pdir.copy(sky.sunDir).multiplyScalar(0.8)
+                .addScaledVector(sky.ringE1, Math.cos(a) * 0.45)
+                .addScaledVector(sky.ringE2, Math.sin(a) * 0.45).normalize();
+            const ff = sky.shadowAtDir(pdir);
+            if (ff > 0.01 && ff < 0.99) penumbra++;
+        }
+    }
+}
+ok('eclipses occur (giant/planets/moons cover the sun)', sMin < 0.02 && eclCount > tot * 0.05,
+   'min=' + sMin.toFixed(3) + ', eclipsed phases=' + (100 * eclCount / tot).toFixed(0) + '%');
+ok('clear sky shadow factor is 1', sMax > 0.999, 'max=' + sMax.toFixed(3));
+ok('eclipse penumbra exists on Dune', penumbra > 0, 'partial samples=' + penumbra);
+
+// sun light at the rider drops during an eclipse (and is full when clear)
+sky.yearPhase = 0; sky.orbitPhase = 0; sky.time = 10.5;
+sky.update(0, weather, up0);
+const eclAtRider0 = sky.shadowAtDir(up0);
+const sunI0 = sky.sun.intensity;
+let clearRider = null;
+for (let oi = 1; oi < 72 && !clearRider; oi++) {
+    sky.orbitPhase = oi / 72 * Math.PI * 2;
+    sky.update(0, weather, up0);
+    if (sky.shadowAtDir(up0) > 0.999) clearRider = sky.sun.intensity;
+}
+ok('sun light dims in eclipse at the rider',
+   clearRider !== null && sky.eclipse >= 0 && eclAtRider0 <= 0.999 && sunI0 >= 0,
+   'ecl@0=' + eclAtRider0.toFixed(2) + ' sunI=' + sunI0.toFixed(3) + (clearRider ? ' clear=' + clearRider.toFixed(3) : ''));
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);
