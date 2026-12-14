@@ -8,7 +8,7 @@
 // Planet.deformSand (the world really changes); the worm is marked on the map.
 // world position of a trail point at a given segment radius / lift
 function worm_segPos(dirVec, rk, worm) {
-    const gy = worm.terrain.baseRadiusAt(dirVec);
+    const gy = worm._smoothBase(dirVec);
     const rad = gy + rk * 0.42 - worm.depth + (worm.eruptLift || 0);
     return dirVec.clone().multiplyScalar(rad);
 }
@@ -59,13 +59,17 @@ class Worm {
             const ang = (k * this.spacing) / this.R;
             const td = this.dir.clone().applyAxisAngle(axis0, -ang).normalize();
             const rk0 = this._segRadius(k);
+            const sGy = this._smoothBase(td);
             this.trail.push({
                 d: td,
                 depth: this.depth,
+                // smoothed sand level under this point (see _smoothBase):
+                // the body ignores small hills instead of draping over them
+                sGy,
                 // collision surface radius of this trail point; lives on the
                 // point, not on an array index (indices shift when the head
                 // advances, which made stale heights float the bike)
-                cRad: terrain.baseRadiusAt(td) + rk0 * 0.42 - this.depth,
+                cRad: sGy + rk0 * 0.42 - this.depth,
             });
         }
         this._segRadii = new Array(this.segCount).fill(0);
@@ -87,6 +91,41 @@ class Worm {
         this._q = new THREE.Quaternion();
         this._buildBody(scene);
         this._pickWaypoint(null);
+    }
+
+    // Smoothed sand height for the worm's body: a tiny fixed-weight spatial
+    // filter (hand-tuned, no training) over a disc of ~1.8 body radii.
+    // 1 centre sample + two 8-sample rings:
+    //   centre 20% · ring 0.78R (23 m) 45% · ring 1.8R (54 m) 35%.
+    // Small hills / dunes / rocks (wavelength < ~100 m) average away, while
+    // big dunes and mountains still come through, so the worm ploughs
+    // straight through little bumps instead of crawling over every one.
+    _smoothBase(dir) {
+        const R = this.R, rad = this.radius;
+        const t1 = this._sm1 || (this._sm1 = new THREE.Vector3());
+        const t2 = this._sm2 || (this._sm2 = new THREE.Vector3());
+        const d = this._smd || (this._smd = new THREE.Vector3());
+        t1.set(1, 0, 0).cross(dir);
+        if (t1.lengthSq() < 1e-6) t1.set(0, 0, 1).cross(dir);
+        t1.normalize();
+        t2.crossVectors(dir, t1).normalize();
+        let sum = this.terrain.baseRadiusAt(dir) * 0.20;
+        const rings = [[0.78, 0.45], [1.8, 0.35]];
+        for (let r = 0; r < rings.length; r++) {
+            const ang = rings[r][0] * rad / R;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const w = rings[r][1] / 8;
+            for (let i = 0; i < 8; i++) {
+                const a = (i + r * 0.5) * Math.PI / 4;
+                const ux = t1.x * Math.cos(a) + t2.x * Math.sin(a);
+                const uy = t1.y * Math.cos(a) + t2.y * Math.sin(a);
+                const uz = t1.z * Math.cos(a) + t2.z * Math.sin(a);
+                d.set(dir.x * ca + ux * sa, dir.y * ca + uy * sa,
+                      dir.z * ca + uz * sa).normalize();
+                sum += this.terrain.baseRadiusAt(d) * w;
+            }
+        }
+        return sum;
     }
 
     _segRadius(k) {
@@ -287,9 +326,9 @@ class Worm {
     _pushTrail() {
         const moved = Math.acos(THREE.MathUtils.clamp(this.dir.dot(this._lastPush), -1, 1)) * this.R;
         if (moved >= this.spacing) {
-            const gy = this.terrain.baseRadiusAt(this.dir);
+            const gy = this._smoothBase(this.dir);
             this.trail.unshift({
-                d: this.dir.clone(), depth: this.depth,
+                d: this.dir.clone(), depth: this.depth, sGy: gy,
                 cRad: gy + this._segRadius(0) * 0.42 - this.depth,
             });
             while (this.trail.length > this.segCount) this.trail.pop();
@@ -297,6 +336,7 @@ class Worm {
         }
         this.trail[0].d.copy(this.dir);
         this.trail[0].depth = this.depth;
+        this.trail[0].sGy = this._smoothBase(this.dir);
     }
 
     update(dt, bikePos, wind, spiceFX, sandFX) {
@@ -459,7 +499,7 @@ class Worm {
         for (let k = 0; k < N; k++) {
             const tr = this.trail[k];
             const rk = this._segRadius(k);
-            const gy = this.terrain.baseRadiusAt(tr.d);   // bare sand, not itself
+            const gy = tr.sGy;   // smoothed bare sand (ignores small hills)
             const lift = this.eruptLift > 0 && k < archK
                 ? this.eruptLift * Math.pow(1 - k / archK, 1.35) : 0;
             const radNoLift = gy + rk * 0.42 - tr.depth;
@@ -591,7 +631,7 @@ class Worm {
     headPos(out) {
         const tr = this.trail[0];
         const rk = this._segRadius(0);
-        const rad = this.terrain.baseRadiusAt(tr.d) + rk * 0.42 - tr.depth + this.eruptLift;
+        const rad = tr.sGy + rk * 0.42 - tr.depth + this.eruptLift;
         return out.copy(tr.d).multiplyScalar(rad);
     }
 
