@@ -57,17 +57,29 @@ class Worm {
         const axis0 = new THREE.Vector3().crossVectors(this.dir, this.heading).normalize();
         for (let k = 0; k < this.segCount; k++) {
             const ang = (k * this.spacing) / this.R;
+            const td = this.dir.clone().applyAxisAngle(axis0, -ang).normalize();
+            const rk0 = this._segRadius(k);
             this.trail.push({
-                d: this.dir.clone().applyAxisAngle(axis0, -ang).normalize(),
+                d: td,
                 depth: this.depth,
+                // collision surface radius of this trail point; lives on the
+                // point, not on an array index (indices shift when the head
+                // advances, which made stale heights float the bike)
+                cRad: terrain.baseRadiusAt(td) + rk0 * 0.42 - this.depth,
             });
         }
-        this._segRad = new Array(this.segCount).fill(-1e9);
         this._segRadii = new Array(this.segCount).fill(0);
         this._center = this.dir.clone();
         this._cosRange = 0;
         this.visibleBody = false;
         this._lastPush = this.dir.clone();
+        this._nearSurface = this.depth < this.radius * 1.25;
+        this._prevDepth = this.depth;
+        this._sandAcc = 0;
+        this._sp1 = new THREE.Vector3();
+        this._sp2 = new THREE.Vector3();
+        this._spd = new THREE.Vector3();
+        this._spo = new THREE.Vector3();
         this._v = new THREE.Vector3();
         this._v2 = new THREE.Vector3();
         this._v3 = new THREE.Vector3();
@@ -255,7 +267,11 @@ class Worm {
     _pushTrail() {
         const moved = Math.acos(THREE.MathUtils.clamp(this.dir.dot(this._lastPush), -1, 1)) * this.R;
         if (moved >= this.spacing) {
-            this.trail.unshift({ d: this.dir.clone(), depth: this.depth });
+            const gy = this.terrain.baseRadiusAt(this.dir);
+            this.trail.unshift({
+                d: this.dir.clone(), depth: this.depth,
+                cRad: gy + this._segRadius(0) * 0.42 - this.depth,
+            });
             while (this.trail.length > this.segCount) this.trail.pop();
             this._lastPush.copy(this.dir);
         }
@@ -263,7 +279,7 @@ class Worm {
         this.trail[0].depth = this.depth;
     }
 
-    update(dt, bikePos, wind, spiceFX) {
+    update(dt, bikePos, wind, spiceFX, sandFX) {
         if (dt <= 0) return;
         this._lastDt = dt;
         const R = this.R;
@@ -272,7 +288,7 @@ class Worm {
         bikeDir.copy(bikePos).normalize();
 
         if (this.eruptT >= 0) {
-            this._updateEruption(dt, wind, spiceFX);
+            this._updateEruption(dt, wind, spiceFX, sandFX);
             this._placeBody();
             return;
         }
@@ -300,6 +316,7 @@ class Worm {
         }
 
         // depth / surface transition
+        const depthPrev = this._prevDepth;
         this.depth += (this.depthT - this.depth) * Math.min(1, 0.5 * dt);
         this.surfaceBlend = THREE.MathUtils.clamp(1 - this.depth / (this.radius * 1.1), 0, 1);
         this.speed += ((this.mode === 'surface' ? 11 : 15) - this.speed) * Math.min(1, 1.2 * dt);
@@ -325,27 +342,85 @@ class Worm {
         // big, readable wake: a 5-7 m trench with 4-5 m berms where it crawls
         // near the surface, and a broad 3.5 m hump + 2 m ditch even when it is
         // fully buried, so you can always see WHERE it went
-        const ridgeA = 3.6 - 2.2 * sb;       // travelling hump over the body
-        const furrowD = 6.4 * sb;            // trench once it is near the surface
-        const bermA = 4.6 * sb;
-        const wakeA = 2.0 - 0.6 * sb;        // sand settling back behind it
-        this.terrain.deformSand(this.dir, 2.9 * Rw, (ox, oy, oz, ang) => {
+        // A ploughed track in EVERY mode: even fully buried the worm leaves a
+        // real furrow with banks (a shallow groove + low ridges), and near the
+        // surface it deepens into a proper open trench. The colour band is
+        // only a helper — the relief itself has to read on the terrain mesh.
+        const ridgeA = 1.2 - 0.8 * sb;       // small travelling hump over the body
+        const furrowD = 7.0 + 4.0 * sb;      // buried ~5-6 m, open up to ~9 m
+        const bermA = 3.8 + 3.2 * sb;        // buried ~3.5 m banks, open ~5-6 m
+        const wakeA = 2.8 - 0.8 * sb;        // sand settling back behind it
+        // while it dives or breaks the surface the worm shoves sand aside:
+        // extra banks along the whole transition and a collapsing centre
+        const rising = this.depth < depthPrev;
+        const dDiff = this.depthT - this.depth;
+        const transK = Math.abs(dDiff) > 1.5
+            ? THREE.MathUtils.clamp(1 - Math.abs(this.depth - 0.9 * Rw) / (0.75 * Rw), 0, 1)
+              * THREE.MathUtils.clamp(Math.abs(dDiff) / (0.5 * Rw), 0, 1)
+            : 0;
+        this.terrain.deformSand(this.dir, 3.0 * Rw, (ox, oy, oz, ang) => {
             const along = ox * hd.x + oy * hd.y + oz * hd.z;
             const lat = ox * sd.x + oy * sd.y + oz * sd.z;
             const al = Math.abs(lat);
             const q = al / Rw;
             const fade = Math.exp(-(along * along) / (1.3 * Rw * 1.3 * Rw));
             let dh = ridgeA * Math.exp(-(q * q) / 1.6);
-            // wake: a shallow depression trailing ~1.2 body radii behind the
-            // hump, so even fully buried the worm visibly churns the surface
-            dh -= wakeA * Math.exp(-(q * q) / 2.2)
-                * Math.exp(-Math.pow((along + 1.05 * Rw) / (0.9 * Rw), 2));
-            if (sb > 0.02) {
-                if (q < 0.70) dh -= furrowD * (1 - (q / 0.70) * (q / 0.70));
-                else if (q < 1.8) dh += bermA * Math.exp(-Math.pow((q - 1.15) / 0.40, 2));
+            // wake: a depression trailing ~1 body radius behind the hump, so
+            // even fully buried the worm visibly churns the surface
+            dh -= wakeA * Math.exp(-(q * q) / 1.8)
+                * Math.exp(-Math.pow((along + 1.0 * Rw) / (0.85 * Rw), 2));
+            // furrow + raised banks in every mode (narrow enough to survive
+            // the coarse LOD ring around the rider)
+            if (q < 0.60) dh -= furrowD * (1 - (q / 0.60) * (q / 0.60));
+            else if (q < 1.75) dh += bermA * Math.exp(-Math.pow((q - 1.02) / 0.36, 2));
+            if (transK > 0.02) {
+                const qr = ang / Rw;
+                dh += transK * 4.2 * Math.exp(-Math.pow((qr - 1.08) / 0.42, 2));
+                if (!rising) dh -= transK * 3.0 * Math.exp(-(qr * qr) / 0.5);
             }
             return dh * fade * k;
         });
+        // permanent churned-sand band under/behind the worm (never decays).
+        // During a dive/surfacing it is broader — the disturbed swath is wider.
+        this.terrain.addTrail(this.dir, (1.35 + 0.55 * transK) * Rw,
+            step / (1.6 * Rw) * (1 + transK));
+
+        // ---- surfacing / diving events -------------------------------------
+        // The body breaks the surface at depth ~1.25R: on the way up it pushes
+        // a raised collar of sand out of the way, on the way down it leaves a
+        // collapsing pit with a rim. Both get a bigger dark patch and a spray
+        // of sand particles, so entry/exit holes stay readable on the surface.
+        const nearS = this.depth < Rw * 1.25;
+        const emerging = nearS && !this._nearSurface;
+        const diving = !nearS && this._nearSurface;
+        this._nearSurface = nearS;
+        this._prevDepth = this.depth;
+        if (emerging || diving) {
+            this.terrain.deformSand(this.dir, 2.3 * Rw, (ox, oy, oz, ang) => {
+                const qr = ang / Rw;
+                if (qr > 2.3) return 0;
+                if (emerging) {
+                    // sand shoved outward: raised ring + a shallow centre
+                    return 8.0 * Math.exp(-Math.pow((qr - 1.05) / 0.40, 2))
+                         - 2.5 * Math.exp(-(qr * qr) / 0.35);
+                }
+                // burrowing: collapsing pit surrounded by a pushed-up rim
+                return -7.0 * Math.exp(-(qr * qr) / 0.42)
+                     + 5.0 * Math.exp(-Math.pow((qr - 1.08) / 0.42, 2));
+            });
+            this.terrain.addTrail(this.dir, 1.9 * Rw, 1.0);
+            this._sandSpray(sandFX, this.dir, emerging ? 180 : 150,
+                emerging ? 15 : 11, wind);
+        }
+        // sand trickling/spraying off the body during the whole transition
+        if (transK > 0.03 && sandFX) {
+            this._sandAcc = (this._sandAcc || 0) + dt * 90 * transK;
+            let guard = 24;
+            while (this._sandAcc >= 1 && guard-- > 0) {
+                this._sandAcc -= 1;
+                this._sandSpray(sandFX, this.dir, 1, 7 + 8 * transK, wind);
+            }
+        }
 
         this._placeBody();
     }
@@ -373,12 +448,11 @@ class Worm {
             if (tr.depth < rk * 1.25 || k < 8) anyVisible = true;
             pts[k].copy(tr.d).multiplyScalar(rad);
             // COLLISION surface: the eruption lift is VISUAL only (it used to
-            // teleport a bike near the head 60+ m into the air), and the body
-            // top is rate-limited so a passing segment cannot slam the bike up
-            if (this._segRad[k] < -1e8) this._segRad[k] = radNoLift;
-            const dtC = this._lastDt || 1 / 60;
-            const dR = radNoLift - this._segRad[k];
-            this._segRad[k] += Math.max(-10 * dtC, Math.min(3.5 * dtC, dR));
+            // teleport a bike near the head 60+ m into the air). Everything
+            // else follows the rendered body exactly, stored on the trail
+            // point itself so it can never migrate to a neighbour when the
+            // trail shifts forward.
+            tr.cRad = radNoLift;
             this._segRadii[k] = rk;
         }
         this.bodyMesh.visible = anyVisible;
@@ -466,7 +540,48 @@ class Worm {
         return out.copy(tr.d).multiplyScalar(rad);
     }
 
-    _updateEruption(dt, wind, spiceFX) {
+    // throw sand particles around a point on the surface: a ring of grains
+    // pushed outward and up (used when surfacing / diving / erupting)
+    _sandSpray(sandFX, centerDir, count, power, wind) {
+        if (!sandFX || count <= 0) return;
+        const R = this.R;
+        const t1 = this._sp1.set(1, 0, 0).cross(centerDir);
+        if (t1.lengthSq() < 1e-6) t1.set(0, 0, 1).cross(centerDir);
+        t1.normalize();
+        const t2 = this._sp2.crossVectors(centerDir, t1).normalize();
+        const d = this._spd, out = this._spo;
+        const wx = wind ? wind.x * 0.25 : 0, wy = wind ? wind.y * 0.25 : 0, wz = wind ? wind.z * 0.25 : 0;
+        for (let k = 0; k < count; k++) {
+            const a = Math.random() * Math.PI * 2;
+            const ca = Math.cos(a), sa = Math.sin(a);
+            const tx = t1.x * ca + t2.x * sa;
+            const ty = t1.y * ca + t2.y * sa;
+            const tz = t1.z * ca + t2.z * sa;
+            const rM = this.radius * (0.3 + Math.random() * 1.2);
+            const sn = Math.sin(rM / R), cs = Math.cos(rM / R);
+            d.set(centerDir.x * cs + tx * sn,
+                  centerDir.y * cs + ty * sn,
+                  centerDir.z * cs + tz * sn).normalize();
+            const rad = this.terrain.baseRadiusAt(d) + 0.4;
+            // tangent at d pointing away from the worm's centre
+            const idot = tx * d.x + ty * d.y + tz * d.z;
+            out.set(tx - d.x * idot, ty - d.y * idot, tz - d.z * idot);
+            if (out.lengthSq() < 1e-8) out.copy(d);
+            out.normalize();
+            const sp = power * (0.3 + Math.random() * 0.9);
+            const up = power * (0.45 + Math.random() * 0.8);
+            sandFX.spawn(
+                d.x * rad, d.y * rad, d.z * rad,
+                out.x * sp + d.x * up + wx,
+                out.y * sp + d.y * up + wy,
+                out.z * sp + d.z * up + wz,
+                0.9 + Math.random() * 1.3,
+                0.5 + Math.random() * 1.0
+            );
+        }
+    }
+
+    _updateEruption(dt, wind, spiceFX, sandFX) {
         this.eruptT += dt;
         const T = this.eruptT, dur = 7.0;
         const d = this.eruptDir;
@@ -510,6 +625,18 @@ class Worm {
                 return -9 * (1 - q * q) * k;
             });
         }
+        // sand thrown off the hole while it rises (first 1.6 s) and dives
+        // back (last part), plus a broad churned patch around the blow
+        if (sandFX) {
+            if (T < 3.2) this.terrain.addTrail(d, 2.3 * this.radius, dt * 0.6);
+            const sprayK = T < 1.6 ? 1 : (T > 4.6 ? 0.8 : 0.12);
+            this._sandAcc = (this._sandAcc || 0) + dt * 130 * sprayK;
+            let guard = 24;
+            while (this._sandAcc >= 1 && guard-- > 0) {
+                this._sandAcc -= 1;
+                this._sandSpray(sandFX, d, 1, 9 + 9 * sprayK, wind);
+            }
+        }
         // spice plume out of the mouth
         if (T > 0.4 && T < 5.2 && spiceFX) {
             const up = 1 - Math.abs((T - 2.6) / 2.8);
@@ -528,6 +655,8 @@ class Worm {
             this.eruptTimer = 55 + Math.random() * 50;
             this.dir.copy(d);
             this.depth = base;
+            this._prevDepth = base;
+            this._nearSurface = base < this.radius * 1.25;
             this.trail[0].depth = base;
             // keep the current heading — the steering will curve it gradually
             this.speed = 15;

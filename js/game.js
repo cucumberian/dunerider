@@ -58,6 +58,10 @@ class Game {
                     if (x * x + y * y + z * z > 1) this.terrain.addSpiceXYZ(x, y, z, 0.05, 9);
                 },
             });
+            // sand thrown up when the worm surfaces, dives or erupts
+            this.wormSand = new SandFX(this.scene, this.terrain, {
+                color: 0xdcb47a, ambient: false,
+            });
             this._bindInput();
             this._resize();
             window.addEventListener('resize', () => this._resize());
@@ -81,6 +85,7 @@ class Game {
         this.terrain.setSnapRes(w, h);
         if (this.sand) this.sand.setScale(h, this.camera.fov);
         if (this.spice) this.spice.setScale(h, this.camera.fov);
+        if (this.wormSand) this.wormSand.setScale(h, this.camera.fov);
     }
 
     _setCamMode(m) {
@@ -647,8 +652,9 @@ class Game {
             this.terrain.update(this.bike.pos, dt,
                 this.weather.windLocal, this.weather.strength());
             this.sand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
-            if (this.worm) this.worm.update(dt, this.bike.pos, this.weather.windLocal, this.spice);
+            if (this.worm) this.worm.update(dt, this.bike.pos, this.weather.windLocal, this.spice, this.wormSand);
             if (this.spice) this.spice.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
+            if (this.wormSand) this.wormSand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
             this.bike.setHeadlight(this.sky.nightFactor > 0.5);
             this._updateCamera(dt);

@@ -10,6 +10,7 @@ class Planet {
         this.heights = [];                // per-face radial offsets
         this.delta = [];                  // per-face deformable sand
         this.spiceF = null;               // per-face spice deposits (0..1)
+        this.trailF = null;               // per-face worm trail (churned sand 0..1)
         this.chunks = new Map();
         this.frame = 0;
         // face axes: [axis, uAxis, vAxis]
@@ -144,22 +145,23 @@ class Planet {
         // NOTE: the worm itself must query the bare sand via baseRadiusAt(),
         // otherwise it would climb on its own body every frame.
         const w = this._withWorm === false ? null : this.worm;
-        if (w && w._segRad && w.visibleBody && dir.dot(w._center) > w._cosRange) {
+        if (w && w.trail && w.visibleBody && dir.dot(w._center) > w._cosRange) {
             const R = this.R;
             for (let k = 0; k < w.segCount; k++) {
                 const tr = w.trail[k];
                 const rk = w._segRadii[k];
+                if (!(rk > 0) || tr.cRad === undefined) continue;
+                // proper spherical cap: distance along the surface from the
+                // segment axis decides HOW MUCH of the tube sticks out here.
+                // (The old c<0.99 branch treated every direction within ~370 m
+                // of the segment as its exact centre and raised the ground to
+                // the full body top — an invisible 40 m plateau around the
+                // whole worm that lifted the bike into the air.)
                 const c = Math.min(1, Math.max(-1, dir.x * tr.d.x + dir.y * tr.d.y + dir.z * tr.d.z));
-                if (c < 0.99) {
-                    const lat = Math.acos(c) * R;
-                    if (lat < rk) {
-                        const top = w._segRad[k] + Math.sqrt(rk * rk - lat * lat);
-                        if (top > rOut) rOut = top;
-                    }
-                } else {
-                    const top = w._segRad[k] + rk;
-                    if (top > rOut) rOut = top;
-                }
+                const lat = Math.acos(c) * R;
+                if (lat >= rk) continue;
+                const top = tr.cRad + Math.sqrt(rk * rk - lat * lat);
+                if (top > rOut) rOut = top;
             }
         }
         return rOut;
@@ -218,6 +220,59 @@ class Planet {
         const d = this._tv.set(x, y, z);
         if (d.lengthSq() < 1e-6) return;
         this.addSpice(this._cs || (this._cs = new THREE.Vector3()), d.normalize(), radiusM, amount);
+    }
+
+    // ---- worm trail: permanent "churned sand" band ----------------------
+    // The height deformation alone can vanish against big dunes and at
+    // distance LOD, so the worm also darkens the sand it ploughs through.
+    // This field never decays: after Shai-Hulud has passed you can still
+    // read its route.
+    _ensureTrail() {
+        if (!this.trailF) {
+            this.trailF = [];
+            for (let f = 0; f < 6; f++) this.trailF.push(new Float32Array(this.N * this.N));
+        }
+    }
+    trailAt(dir) {
+        if (!this.trailF) return 0;
+        const f = this._faceOf(dir);
+        const [fu, fv] = this._faceUV(dir, f);
+        const N = this.N;
+        const gx = Math.min(N - 1, Math.max(0, Math.round((fu * 0.5 + 0.5) * (N - 1))));
+        const gy = Math.min(N - 1, Math.max(0, Math.round((fv * 0.5 + 0.5) * (N - 1))));
+        return this.trailF[f][gy * N + gx];
+    }
+    addTrail(centerDir, radiusM, amount) {
+        this._ensureTrail();
+        const f = this._faceOf(centerDir);
+        const [fu, fv] = this._faceUV(centerDir, f);
+        const N = this.N, S = this.trailF[f];
+        const cellArc = (this.R * Math.PI / 2) / (N - 1);
+        const cx = (fu * 0.5 + 0.5) * (N - 1), cy = (fv * 0.5 + 0.5) * (N - 1);
+        const cells = Math.ceil(radiusM / cellArc) + 1;
+        const i0 = Math.max(0, Math.floor(cx - cells)), i1 = Math.min(N - 1, Math.ceil(cx + cells));
+        const j0 = Math.max(0, Math.floor(cy - cells)), j1 = Math.min(N - 1, Math.ceil(cy + cells));
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++) {
+                const dc = this._cellDir(f, i, j, this._tc);
+                const ang = Math.acos(THREE.MathUtils.clamp(dc.dot(centerDir), -1, 1)) * this.R;
+                if (ang >= radiusM) continue;
+                const q = ang / radiusM;
+                const k = j * N + i;
+                // flat-topped band with a soft edge so the track reads as a
+                // wide furrow, not a thin line that LOD can drop
+                S[k] = Math.min(1, S[k] + amount * (1 - q * q * q));
+            }
+        }
+        const NC = this.N / this.CCELLS;
+        const ca = Math.max(0, Math.floor(i0 / this.CCELLS)), cb = Math.min(NC - 1, Math.floor(i1 / this.CCELLS));
+        const da = Math.max(0, Math.floor(j0 / this.CCELLS)), db = Math.min(NC - 1, Math.floor(j1 / this.CCELLS));
+        for (let cj = da; cj <= db; cj++) {
+            for (let ci = ca; ci <= cb; ci++) {
+                const ch = this.chunks.get(this._chunkKey(f, ci, cj));
+                if (ch) ch.dirty = true;
+            }
+        }
     }
 
     radiusAtXYZ(x, y, z) { return this._rawRadius(this._tv.set(x, y, z).normalize()); }
@@ -830,6 +885,19 @@ class Planet {
                     cr = (band ? 0.62 : 0.78) * shade;
                     cg = (band ? 0.4 : 0.52) * shade;
                     cb = (band ? 0.3 : 0.38) * shade;
+                }
+                // worm trail: freshly ploughed sand is darker and cooler than
+                // the untouched dune, so its route stays readable from afar
+                if (this.trailF) {
+                    const tdS = this._trDir ? this._trDir.set(dsX, dsY, dsZ)
+                                            : (this._trDir = new THREE.Vector3()).set(dsX, dsY, dsZ);
+                    const tf = this.trailAt(tdS);
+                    if (tf > 0.02) {
+                        const tk = Math.min(1, tf) * 0.72;
+                        cr = cr * (1 - tk) + 0.50 * shade * tk;
+                        cg = cg * (1 - tk) + 0.38 * shade * tk;
+                        cb = cb * (1 - tk) + 0.27 * shade * tk;
+                    }
                 }
                 // winding from the corner cross product vs the outward radius
                 const e1x = cPos[kB * 3] - cPos[kA * 3], e1y = cPos[kB * 3 + 1] - cPos[kA * 3 + 1],
