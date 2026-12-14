@@ -382,18 +382,16 @@ class Sky {
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
-        // Orbital (ecliptic) frame: sun, the giant's year and Dune's own orbit
-        // live here. The giant's equator / moon plane is tilted ~23 deg
-        // against Dune's orbit, so the bands and storms spin around a tilted
-        // axis and the moons + belt are not seen edge-on from Dune.
+        // ONE orbital plane for the whole system: the sun, the giant's year,
+        // Dune's orbit and the moons + asteroid belt all share the giant's
+        // equatorial plane. The giant's spin axis is its normal, so bands and
+        // storms turn around the same equator the satellites orbit in.
         const orbitRot = new THREE.Euler(-0.55, 0.3, 0.15);
         this.orbitQ = new THREE.Quaternion().setFromEuler(orbitRot);
-        this.ringQ = this.orbitQ.clone().multiply(new THREE.Quaternion()
-            .setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.40));
 
-        // moons orbiting in the giant's equatorial plane
+        // moons (and the belt) orbiting in the giant's equatorial plane
         this.moonPlane = new THREE.Group();
-        this.moonPlane.quaternion.copy(this.ringQ);
+        this.moonPlane.quaternion.copy(this.orbitQ);
         this.giantGroup.add(this.moonPlane);
         this.moons = [];
         // Kepler's third law around the giant, tied to Dune's own orbit
@@ -628,9 +626,9 @@ class Sky {
         this.giantSpin = (this.giantSpin || 0) + dt * 0.03;
         const spinQ = this._giantSpinQ || (this._giantSpinQ = new THREE.Quaternion());
         spinQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.giantSpin);
-        // the giant's axis is the ring-plane normal, so its bands and storms
-        // turn around the same equator the rings and moons lie in
-        this.giant.quaternion.copy(this.ringQ).multiply(spinQ);
+        // the giant's axis is the orbital-plane normal, so its bands and storms
+        // turn around the same equator the moons, belt and Dune orbit in
+        this.giant.quaternion.copy(this.orbitQ).multiply(spinQ);
         for (const m of this.moons) m.ang += m.sp * dt;
         for (const br of this.beltRings) br.pts.rotation.y += br.sp * dt;
         // each asteroid tumbles around its own random axis (vertex shader)
