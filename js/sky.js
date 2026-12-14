@@ -593,7 +593,6 @@ class Sky {
         // which is what gives the seasons to the day/night circle
         this.spinAxis = this.ringN.clone().applyAxisAngle(this.ringE1, 0.38).normalize();
         this._helio = new THREE.Vector3();
-        this.helioDir = new THREE.Vector3(0, 0, -1);   // true direction to the sun (no local spin)
 
         this._worldUp = new THREE.Vector3(0, 1, 0);
     }
@@ -653,13 +652,12 @@ class Sky {
         const a2 = this.GS_ORBIT * sy + this.DUNE_ORBIT * so;   // along ringE2
         this._helio.copy(this.ringE1).multiplyScalar(-a1)
             .addScaledVector(this.ringE2, -a2).normalize();
-        // the giant / rings are lit by the real sun in the orbital plane, not
-        // by the local-meridian sun direction used for the player's sky
-        this.helioDir.copy(this._helio);
-        // The clock is LOCAL SOLAR TIME, so it always agrees with the light:
-        // the sun is rotated to the observer's meridian for 12:00 and then the
-        // daily angle is applied. A single global hour would put "midnight"
-        // over a sunlit dune field on the other side of the planet.
+        // The clock is LOCAL SOLAR TIME at the rider: the daily angle is
+        // anchored so 12:00 puts the sun on his meridian, then time adds the
+        // spin. In this Dune-fixed world frame the planet is what spins, so
+        // the SAME daily angle below turns the whole inertial sky (sun, stars,
+        // giant, moons, belt) around the spin axis — the sun stays fixed
+        // relative to the stars, only the slow orbits move it.
         const up = upDir || this._worldUp;
         const upH = (this._upH || (this._upH = new THREE.Vector3()))
             .copy(up).addScaledVector(this.spinAxis, -up.dot(this.spinAxis));
@@ -672,7 +670,10 @@ class Sky {
             noonAng = Math.atan2(cr.dot(this.spinAxis), sunH.dot(upH));
         }
         const spin = noonAng + ((this.time - 12) / 24) * Math.PI * 2;
+        this.daySpin = spin;
         this.sunDir.copy(this._helio).applyAxisAngle(this.spinAxis, spin).normalize();
+        // stars turn with the sun: both are fixed in inertial space, Dune spins
+        this.stars.quaternion.setFromAxisAngle(this.spinAxis, spin);
 
         // sun altitude over the LOCAL horizon (the radial), never world Y:
         // on a sphere the world Y says nothing about where you are standing
@@ -701,7 +702,7 @@ class Sky {
         // weather animation runs a little slower than real time too, so the
         // zonal jets and storm spirals drift instead of racing
         gu.uTime.value = this._giantTime * 0.6;
-        gu.uSunDir.value.copy(this.helioDir);
+        gu.uSunDir.value.copy(this.sunDir);   // world-space light on the daily-rotated giant
         gu.uSunCol.value.setRGB(1.0, 0.90, 0.74).multiplyScalar(0.62 + 0.38 * day);
         gu.uAmb.value.setRGB(0.10, 0.11, 0.15).multiplyScalar(0.55 + 0.45 * day);
         gu.uEmissive.value.copy(this._c.sun).multiplyScalar(selfLit);
@@ -722,9 +723,18 @@ class Sky {
 
     updateVisuals(camera) {
         const ang = this.orbitPhase;
-        this.giantDir.copy(this.ringE1).multiplyScalar(Math.cos(ang))
-            .addScaledVector(this.ringE2, Math.sin(ang)).normalize();
+        const spin = this.daySpin || 0;
+        // Dune sits at giant + DUNE_ORBIT*(cos ang, sin ang), so the inertial
+        // direction from Dune to the giant is the NEGATIVE of that offset.
+        // Rotate it by the same daily angle as the sun/stars: in the Dune-fixed
+        // frame the giant rises and sets with the rest of the inertial sky.
+        this.giantDir.copy(this.ringE1).multiplyScalar(-Math.cos(ang))
+            .addScaledVector(this.ringE2, -Math.sin(ang)).normalize()
+            .applyAxisAngle(this.spinAxis, spin);
         this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, this.DUNE_ORBIT);
+        // the giant's moons/belt (and the giant's own world orientation) turn
+        // with the whole sky around Dune's axis
+        this.giantGroup.quaternion.setFromAxisAngle(this.spinAxis, spin);
         this.giantLight.position.copy(this.giantDir).multiplyScalar(100);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
