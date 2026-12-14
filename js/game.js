@@ -478,9 +478,6 @@ class Game {
                 shade *= 0.24 + 0.76 * dayF;
                 data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;
-                if (Math.abs(lit) < 0.010) {
-                    data[o] = 255; data[o + 1] = 208; data[o + 2] = 158;
-                }
             }
         }
         // upscale to the on-screen canvas with nearest filtering (pixel look)
