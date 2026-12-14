@@ -322,6 +322,50 @@ class Planet {
         // extra crater + second bowl
         this.dirBowl2 = new THREE.Vector3(nz._hash(5, 3) * 2 - 1, nz._hash(5, 7) * 2 - 1,
                                           nz._hash(5, 11) * 2 - 1).normalize();
+        // ---- scattered craters: sand bowls + rocky impact craters ---------
+        // Deterministic from the seed. Kept clear of spawn, the two big bowls,
+        // the salt flat, badlands, mountain, canyon ring and each other.
+        this.craters = [];
+        const nzc = new Noise(9091);
+        const avoid = [this.spawnDir, this.dirBowl, this.dirBowl2, this.dirSalt,
+                       this.dirBadland, this.axisMount, this.axisCanyon];
+        const addCrater = (i, rock) => {
+            for (let attempt = 0; attempt < 48; attempt++) {
+                const sd = i * 31 + attempt * 7;
+                const d = new THREE.Vector3(nzc._hash(sd, 3) * 2 - 1,
+                                            nzc._hash(sd, 7) * 2 - 1,
+                                            nzc._hash(sd, 11) * 2 - 1);
+                if (d.lengthSq() < 1e-4) continue;
+                d.normalize();
+                let ok = true;
+                for (const a of avoid) {
+                    if (Math.acos(THREE.MathUtils.clamp(d.dot(a), -1, 1)) < 0.30) { ok = false; break; }
+                }
+                if (ok) {
+                    const dc = Math.acos(THREE.MathUtils.clamp(d.dot(this.axisCanyon), -1, 1));
+                    if (Math.abs(dc - this.canyonTheta) < 0.14) ok = false;
+                }
+                if (ok) {
+                    for (const c of this.craters) {
+                        if (Math.acos(THREE.MathUtils.clamp(d.dot(c.d), -1, 1)) < 0.28) { ok = false; break; }
+                    }
+                }
+                if (!ok) continue;
+                const r1 = nzc._hash(sd + 1, 21), r2 = nzc._hash(sd + 2, 22),
+                      r3 = nzc._hash(sd + 3, 23), r4 = nzc._hash(sd + 4, 24);
+                const radiusM = rock ? 65 + r1 * 75 : 95 + r1 * 115;
+                const ang = radiusM / this.R;
+                const depth = rock ? 26 + r2 * 26 : 19 + r2 * 25;
+                const rim = rock ? 15 + r3 * 17 : 6 + r3 * 9;
+                // rock craters sometimes have a central rebound peak
+                const peak = rock && r4 > 0.3 ? 7 + r4 * 17 : 0;
+                this.craters.push({ d, ang, cosA: Math.cos(ang), depth, rim, peak,
+                                    rock, seed: sd });
+                return;
+            }
+        };
+        for (let i = 0; i < 4; i++) addCrater(100 + i, false);   // sand craters
+        for (let i = 0; i < 5; i++) addCrater(200 + i, true);    // rock craters
         return true;
     }
 
@@ -454,6 +498,33 @@ class Planet {
                 const rim = Math.exp(-Math.pow((t - 0.8) / 0.14, 2)) * 16;
                 const inn = t < 0.7 ? Math.pow(1 - t / 0.7, 2) * 42 : 0;
                 h += rim - inn;
+            }
+        }
+        // scattered sand and rock craters (see _makeFeatures)
+        if (this.craters) {
+            for (let ci = 0; ci < this.craters.length; ci++) {
+                const c = this.craters[ci];
+                const dot = p.x * c.d.x + p.y * c.d.y + p.z * c.d.z;
+                if (dot <= c.cosA) continue;                 // cheap reject
+                const t = Math.acos(THREE.MathUtils.clamp(dot, -1, 1)) / c.ang;
+                if (t >= 1) continue;
+                if (c.rock) {
+                    // sharp rocky rim, steep bowl, debris roughness, rebound peak
+                    const rim = Math.exp(-Math.pow((t - 0.78) / 0.13, 2)) * c.rim;
+                    const bowl = t < 0.7 ? Math.pow(1 - (t / 0.7) * (t / 0.7), 0.85) * c.depth : 0;
+                    const edge = Math.max(0, 1 - t * t);
+                    const rough = (N.fbm3(p.x * 110 + c.seed, p.y * 110 - c.seed,
+                                          p.z * 110 + 5, 2) - 0.5) * (4 + c.depth * 0.16) * edge;
+                    const peak = c.peak ? c.peak * Math.exp(-(t / 0.16) * (t / 0.16)) : 0;
+                    h += rim - bowl + rough + peak;
+                } else {
+                    // soft sand bowl with a low wind-rounded sand rim
+                    const rim = Math.exp(-Math.pow((t - 0.82) / 0.17, 2)) * c.rim;
+                    const bowl = t < 0.72 ? Math.pow(1 - (t / 0.72) * (t / 0.72), 1.4) * c.depth : 0;
+                    const drift = (N.fbm3(p.x * 34 + c.seed, p.y * 34, p.z * 34 - 3, 2) - 0.5)
+                        * 2.2 * Math.max(0, 1 - t * t);
+                    h += rim - bowl + drift;
+                }
             }
         }
         // salt flats: pressed flat, pale
