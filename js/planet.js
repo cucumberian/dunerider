@@ -626,18 +626,24 @@ class Planet {
         const col = g.attributes.color.array, uv = g.attributes.uv.array;
         // halo is TWO extra corners per side: the outermost corner of the mesh
         // must still have a neighbour on both sides, otherwise its normal is
-        // one-sided and every chunk edge shows up as a hard lighting seam
-        const W = cols + 4;
+        // one-sided and every chunk edge shows up as a hard lighting seam.
+        // Index i maps to grid coordinate (i - 1), so corners 0..cols are the
+        // chunk's own and 0/cols+2 are the halo.
+        const W = cols + 3;
         let dX = u.dX, dY = u.dY, dZ = u.dZ;
         if (!dX) {
             dX = u.dX = new Float32Array(W * W);
             dY = u.dY = new Float32Array(W * W);
             dZ = u.dZ = new Float32Array(W * W);
             for (let j = 0; j < W; j++) {
-                const fv = v0 + (j - 0.5) * stV;
+                // corners sit EXACTLY on the chunk bounds u0 .. u0+2/NC for
+                // every tier: the old half-cell offset shifted coarse and fine
+                // meshes against each other, leaving slivers where the LOD
+                // changed from near to mid resolution
+                const fv = v0 + (j - 1) * stV;
                 const bx = ax + vx * fv, by = ay + vy * fv, bz = az + vz * fv;
                 for (let i = 0; i < W; i++) {
-                    const fu = u0 + (i - 0.5) * stU;
+                    const fu = u0 + (i - 1) * stU;
                     let px = bx + ux * fu, py = by + uy * fu, pz = bz + uz * fu;
                     const il = 1 / Math.sqrt(px * px + py * py + pz * pz);
                     const k = j * W + i;
