@@ -505,6 +505,31 @@ class Game {
             ctx2.fill();
             ctx2.restore();
         }
+        // sandworm marker (with its heading tick)
+        if (this.worm) {
+            const wd = this.worm.dir;
+            if (toMap(wd, px2)) {
+                ctx2.fillStyle = '#e8422a';
+                ctx2.strokeStyle = '#3a0e06';
+                ctx2.beginPath();
+                ctx2.arc(px2[0], px2[1], 4, 0, Math.PI * 2);
+                ctx2.fill();
+                ctx2.stroke();
+                // heading tick
+                const wh = this.worm.heading;
+                const mw1 = this._mw1 || (this._mw1 = new THREE.Vector3());
+                const mw2 = this._mw2 || (this._mw2 = new THREE.Vector3());
+                const wl = mw1.copy(wh).addScaledVector(wd, -wh.dot(wd)).normalize();
+                const wp2 = [0, 0];
+                if (toMap(mw2.copy(wd).addScaledVector(wl, 120 / this.terrain.R).normalize(), wp2)) {
+                    ctx2.strokeStyle = '#ff6a3a';
+                    ctx2.beginPath();
+                    ctx2.moveTo(px2[0], px2[1]);
+                    ctx2.lineTo(wp2[0], wp2[1]);
+                    ctx2.stroke();
+                }
+            }
+        }
         // sun direction marker in the map corner
         if (toMap(sunDir, px2)) {
             ctx2.fillStyle = '#ffe08a';

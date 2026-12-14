@@ -1,28 +1,35 @@
-// Giant sandworm (Shai-Hulud): burrows under the sand and terraforms the
-// surface — it ploughs a furrow with raised berms where it passes, grows a
-// mound when it turns up, and every so often blows a spice eruption with a
-// crater on top. Everything is done by editing the planet's height field
-// through Planet.deformSand, so the terrain system rebuilds the chunks and the
-// bike really rides over the new humps (and gets launched by them).
+// Giant sandworm (Shai-Hulud): travels from waypoint to waypoint, burrowing
+// DEEP under the sand, SHALLOW (a travelling ridge) or crawling ON the surface
+// (body visible, wide trench). Each mode deforms the sand differently through
+// Planet.deformSand — the terrain system rebuilds the chunks, so the bike rides
+// over the fresh humps and gets launched by them. Every so often it blows
+// spice: a mound, a crater and an eruption plume. Its position is drawn on the
+// minimap (see game.js).
 class Worm {
     constructor(scene, terrain, startDir) {
         this.terrain = terrain;
         this.R = terrain.R;
         this.dir = (startDir ? startDir.clone() : terrain.spawnDir.clone())
-            .addScaledVector(new THREE.Vector3(0.3, 0.1, -0.2), 0.22).normalize();
-        // heading: a tangent direction
+            .addScaledVector(new THREE.Vector3(0.3, 0.1, -0.2), 0.24).normalize();
         const t1 = new THREE.Vector3(1, 0, 0).cross(this.dir);
         this.heading = (t1.lengthSq() < 1e-4 ? new THREE.Vector3(0, 0, 1) : t1).normalize();
         this.side = new THREE.Vector3();
-        this.radius = 15;          // body radius, m
-        this.speed = 17;           // cruising speed over the sand, m/s
-        this.turn = 0;
-        this.wander = 0;
-        this.eruptTimer = 14;      // seconds until the next spice blow
-        this.eruptT = -1;          // >= 0 while erupting
+        this.radius = 13;          // body radius, m
+        this.speed = 16;           // cruise speed over the sand, m/s
+        this.depth = 14;           // metres below the sand surface (0 = on it)
+        this.depthT = 14;
+        this.mode = 'deep';        // 'deep' | 'shallow' | 'surface'
+        this.surfaceBlend = 0;     // 0 = fully buried, 1 = crawling on the sand
+        this.waypoint = null;
+        this.legTimer = 0;
+        this.eruptTimer = 24;
+        this.eruptT = -1;
         this.eruptDir = new THREE.Vector3();
-        this.eruptTime = 0;
+        this._v = new THREE.Vector3();
+        this._v2 = new THREE.Vector3();
+        this._m = new THREE.Matrix4();
         this._buildBody(scene);
+        this._pickWaypoint(null);
     }
 
     _buildBody(scene) {
@@ -31,25 +38,22 @@ class Worm {
         const skinDk = new THREE.MeshLambertMaterial({ color: 0x8d6f4e });
         const maw = new THREE.MeshLambertMaterial({ color: 0x2a1a12 });
         const tooth = new THREE.MeshLambertMaterial({ color: 0xe6dcc0 });
-        // trunk
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(13, 16, 90, 14), skin);
-        trunk.position.y = 0;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(12, 14.5, 80, 14), skin);
+        trunk.position.y = -4;
         g.add(trunk);
-        // segment rings
         for (let k = 0; k < 6; k++) {
-            const ring = new THREE.Mesh(new THREE.TorusGeometry(13.6 + k * 0.35, 2.3, 6, 14), skinDk);
+            const ring = new THREE.Mesh(new THREE.TorusGeometry(12.8 + k * 0.3, 2.2, 6, 14), skinDk);
             ring.rotation.x = Math.PI / 2;
-            ring.position.y = 32 - k * 11;
+            ring.position.y = 30 - k * 11;
             g.add(ring);
         }
-        // maw + teeth
-        const m = new THREE.Mesh(new THREE.CylinderGeometry(11.5, 9.5, 6, 14), maw);
-        m.position.y = 46;
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(10.5, 8.5, 6, 14), maw);
+        m.position.y = 40;
         g.add(m);
         for (let k = 0; k < 10; k++) {
             const a = k / 10 * Math.PI * 2;
-            const th = new THREE.Mesh(new THREE.ConeGeometry(1.6, 6, 5), tooth);
-            th.position.set(Math.cos(a) * 9.2, 49, Math.sin(a) * 9.2);
+            const th = new THREE.Mesh(new THREE.ConeGeometry(1.5, 5.5, 5), tooth);
+            th.position.set(Math.cos(a) * 8.4, 43, Math.sin(a) * 8.4);
             th.rotation.z = -Math.cos(a) * 0.35;
             th.rotation.x = Math.sin(a) * 0.35;
             g.add(th);
@@ -63,12 +67,41 @@ class Worm {
     _basis() {
         this.heading.addScaledVector(this.dir, -this.heading.dot(this.dir));
         if (this.heading.lengthSq() < 1e-6) {
-            const t = new THREE.Vector3(1, 0, 0).cross(this.dir);
+            const t = this._v.set(1, 0, 0).cross(this.dir);
             if (t.lengthSq() < 1e-6) t.set(0, 0, 1);
             this.heading.copy(t);
         }
         this.heading.normalize();
         this.side.crossVectors(this.dir, this.heading).normalize();
+    }
+
+    // next leg: a point 200..600 m away, mode chosen for that leg; steers toward
+    // the rider when far, away when too close, otherwise mostly random
+    _pickWaypoint(bikeDir) {
+        const R = this.R;
+        let az = (Math.random() * 2 - 1) * 1.1;
+        if (bikeDir) {
+            const d = Math.acos(THREE.MathUtils.clamp(bikeDir.dot(this.dir), -1, 1)) * R;
+            const to = this._v2.copy(bikeDir).addScaledVector(this.dir, -bikeDir.dot(this.dir));
+            if (to.lengthSq() > 1e-8) {
+                to.normalize();
+                const bearing = Math.atan2(to.dot(this.side), to.dot(this.heading));
+                if (d > 1500) az = THREE.MathUtils.clamp(bearing, -1.2, 1.2);
+                else if (d < 340) az = THREE.MathUtils.clamp(bearing > 0 ? bearing - 2.2 : bearing + 2.2, -2.2, 2.2);
+            }
+        }
+        const turn = this.heading.clone().applyAxisAngle(this.dir, az).normalize();
+        const dist = 200 + Math.random() * 420;
+        const a = dist / R;
+        // waypoint on the great circle along `turn`
+        const axis = new THREE.Vector3().crossVectors(this.dir, turn).normalize();
+        this.waypoint = this.dir.clone().applyAxisAngle(axis, a).normalize();
+        // mode for this leg
+        const r = Math.random();
+        if (r < 0.58) { this.mode = 'deep'; this.depthT = 11 + Math.random() * 7; }
+        else if (r < 0.84) { this.mode = 'shallow'; this.depthT = 4 + Math.random() * 2.5; }
+        else { this.mode = 'surface'; this.depthT = 0; }
+        this.legTimer = 0;
     }
 
     update(dt, bikePos, wind, spiceFX) {
@@ -78,84 +111,101 @@ class Worm {
         const bikeDir = this._bikeDir || (this._bikeDir = new THREE.Vector3());
         bikeDir.copy(bikePos).normalize();
 
-        // ---- steering: stay in the rider's neighbourhood, wander otherwise
-        const toBike = this._toBike || (this._toBike = new THREE.Vector3());
-        toBike.copy(bikeDir).addScaledVector(this.dir, -bikeDir.dot(this.dir));
-        const dist = Math.acos(THREE.MathUtils.clamp(bikeDir.dot(this.dir), -1, 1)) * R;
-        let steer = 0;
-        if (dist > 1400) steer = 0.55;             // far away: come closer
-        else if (dist < 320) steer = -0.7;         // too close: turn away
-        this.wander += dt * 0.35;
-        steer += Math.sin(this.wander * 1.3) * 0.22 + Math.sin(this.wander * 0.47 + 1.7) * 0.18;
-        if (Math.abs(steer) > 1e-3 && toBike.lengthSq() > 1e-6) {
-            toBike.normalize();
-            // rotate heading around the local up (dir) toward the bike
-            const ang = Math.atan2(toBike.dot(this.side), toBike.dot(this.heading));
-            const turnRate = THREE.MathUtils.clamp(ang, -1, 1) * steer * 0.55;
-            this.heading.applyAxisAngle(this.dir, turnRate * dt);
-        }
-
-        // ---- erupting? the worm surfaces and blows spice -------------------
+        // ---- erupting? surface, blow spice, then keep going ------------------
         if (this.eruptT >= 0) {
             this._updateEruption(dt, wind, spiceFX);
             return;
         }
         this.eruptTimer -= dt;
         if (this.eruptTimer <= 0) {
-            // start a spice blow: stop and build a mound here
             this.eruptT = 0;
             this.eruptDir.copy(this.dir);
-            this.eruptTime = 6.5;
             this.speed = 0;
             return;
         }
 
-        // ---- cruise: plough a furrow with berms -----------------------------
-        this.speed += (17 - this.speed) * Math.min(1, 1.5 * dt);
+        // ---- steer to the waypoint ------------------------------------------
+        this.legTimer += dt;
+        const wp = this.waypoint;
+        const toWp = this._v.copy(wp).addScaledVector(this.dir, -wp.dot(this.dir));
+        if (toWp.lengthSq() < 1e-8) { this._pickWaypoint(bikeDir); return; }
+        toWp.normalize();
+        const bearing = Math.atan2(toWp.dot(this.side), toWp.dot(this.heading));
+        this.heading.applyAxisAngle(this.dir, THREE.MathUtils.clamp(bearing, -1, 1) * 0.9 * dt);
+
+        // depth / state transitions
+        this.depth += (this.depthT - this.depth) * Math.min(1, 0.55 * dt);
+        this.surfaceBlend = THREE.MathUtils.clamp(1 - this.depth / 9, 0, 1);
+        this.speed += ((this.mode === 'surface' ? 12 : 16) - this.speed) * Math.min(1, 1.2 * dt);
+
+        // ---- move along the heading (great circle = parallel transport) ------
         const step = this.speed * dt;
-        // parallel transport: rotate dir along the heading, then the heading
-        // along the same rotation (so the worm follows a great circle)
         const axis = this._axis || (this._axis = new THREE.Vector3());
         axis.crossVectors(this.dir, this.heading).normalize();
         const a = step / R;
         this.dir.applyAxisAngle(axis, a).normalize();
         this.heading.applyAxisAngle(axis, a).normalize();
 
-        const hd = this.heading, sd = this.side;
-        const Rw = this.radius;
-        // normalise the accumulation: a cell passes under the head for ~2.6R
+        // reached the waypoint (or spent too long on this leg) -> next leg
+        const distWp = Math.acos(THREE.MathUtils.clamp(this.dir.dot(wp), -1, 1)) * R;
+        if (distWp < 25 || this.legTimer > 90) this._pickWaypoint(bikeDir);
+
+        // ---- deform the sand: different trace per mode -----------------------
+        // deep    : a soft travelling hump over the worm, no scar
+        // shallow : a sharper ridge + furrow + berms (the sand boils as it passes)
+        // surface : the body is visible and ploughs a wide trench with berms
+        const sb = this.surfaceBlend;
+        const hd = this.heading, sd = this.side, Rw = this.radius;
         const k = step / (2.6 * Rw);
-        const depth = 3.6, berm = 3.1;
-        this.terrain.deformSand(this.dir, 2.0 * Rw, (ox, oy, oz, ang) => {
+        const ridgeA = 1.5 + 3.6 * sb;
+        const furrowD = 3.6 * sb;
+        const bermA = 3.0 * sb;
+        this.terrain.deformSand(this.dir, 2.1 * Rw, (ox, oy, oz, ang) => {
             const along = ox * hd.x + oy * hd.y + oz * hd.z;
             const lat = ox * sd.x + oy * sd.y + oz * sd.z;
             const al = Math.abs(lat);
             const q = al / Rw;
             const fade = Math.exp(-(along * along) / (1.3 * Rw * 1.3 * Rw));
-            let dh = 0;
-            if (q < 0.62) dh -= depth * (1 - (q / 0.62) * (q / 0.62));        // furrow
-            else if (q < 1.6) dh += berm * Math.exp(-Math.pow((q - 1.0) / 0.34, 2)); // berms
+            let dh = ridgeA * Math.exp(-(q * q) / 1.6);
+            if (sb > 0.02) {
+                if (q < 0.62) dh -= furrowD * (1 - (q / 0.62) * (q / 0.62));
+                else if (q < 1.6) dh += bermA * Math.exp(-Math.pow((q - 1.0) / 0.34, 2));
+            }
             return dh * fade * k;
         });
+
+        // ---- body mesh: visible only when it crawls on the surface -----------
+        if (sb > 0.55) {
+            const gy = this.terrain.radiusAt(this.dir);
+            this.body.visible = true;
+            // trunk axis (local Y) along the heading, mouth (local +Y) forward,
+            // local Z = surface normal -> the body lies half submerged
+            this._m.makeBasis(sd, hd, this.dir);
+            this.body.quaternion.setFromRotationMatrix(this._m);
+            this.body.position.copy(this.dir).multiplyScalar(gy - 2)
+                .addScaledVector(hd, -22);
+            this.body.rotateY(Math.sin(this.legTimer * 1.7) * 0.06);  // tiny slither
+        } else {
+            this.body.visible = false;
+        }
     }
 
     _updateEruption(dt, wind, spiceFX) {
         this.eruptT += dt;
         const T = this.eruptT, dur = 6.5;
         const d = this.eruptDir, R = this.R;
-        const Rm = 70;                  // mound radius
+        const Rm = 70;
         const gy = this.terrain.radiusAt(d);
-        // ---- mound growth (first 2.2 s) -------------------------------------
+        // mound growth (first 3.2 s)
         if (T < 3.2) {
-            const k = dt / 3.2;         // total +height over the phase
+            const k = dt / 3.2;
             this.terrain.deformSand(d, Rm * 1.3, (ox, oy, oz, ang) => {
                 const q = ang / Rm;
                 if (q > 1.2) return 0;
-                const dome = Math.exp(-q * q * 1.6);
-                return 26 * dome * k;
+                return 26 * Math.exp(-q * q * 1.6) * k;
             });
         }
-        // ---- crater on top (after 3 s) --------------------------------------
+        // crater on top (3..5 s)
         if (T > 3.0 && T < 5.0) {
             const k = dt / 2.0;
             this.terrain.deformSand(d, Rm * 0.55, (ox, oy, oz, ang) => {
@@ -164,34 +214,31 @@ class Worm {
                 return -14 * (1 - q * q) * k;
             });
         }
-        // ---- spice blows out of the mouth -----------------------------------
+        // spice plume out of the mouth
         if (T > 0.4 && T < 4.8 && spiceFX) {
             const up = 1 - Math.abs((T - 2.4) / 2.6);
-            const n = Math.max(2, Math.round(26 * up * dt * 12));
+            const n = Math.max(2, Math.round(24 * up * dt * 12));
             const topY = gy + Math.min(24, T * 14);
-            spiceFX.burst(d.x * topY, d.y * topY, d.z * topY,
-                d.x, d.y, d.z, n, 26 + 16 * up, 2.6, 2.4);
+            spiceFX.burst(d.x * topY, d.y * topY, d.z * topY, d.x, d.y, d.z, n, 26 + 16 * up, 2.6, 2.4);
         }
-        // ---- worm body rises out of the sand --------------------------------
+        // worm rises straight up out of the sand — barely any sway: it is a
+        // 30 m tube lifting out of the ground, not a flag in the wind
         const rise = T < 3.5 ? Math.min(1, T / 1.2)
             : Math.max(0, 1 - (T - 3.5) / (dur - 3.5));
-        const sway = Math.sin(T * 2.1) * 0.12;
-        const out = this._out || (this._out = new THREE.Vector3());
-        out.copy(d).applyAxisAngle(this.side, sway * rise).normalize();
-        const lift = gy - 42 + rise * 46;        // trunk centre height
+        const lift = gy - 44 + rise * 48;
         this.body.visible = rise > 0.02;
-        this.body.position.copy(out).multiplyScalar(lift);
-        this.body.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), out);
-        this.body.rotation.y += dt * 0.25;
+        this.body.position.copy(d).multiplyScalar(lift);
+        this.body.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+        this.body.rotateY(T * 0.15);          // slow, steady bore twist only
 
-        // finish
         if (T >= dur) {
             this.eruptT = -1;
-            this.eruptTimer = 20 + Math.random() * 22;
+            this.eruptTimer = 22 + Math.random() * 22;
             this.dir.copy(d);
             this.heading.applyAxisAngle(this.dir, Math.PI * (0.6 + Math.random() * 0.8)).normalize();
             this.body.visible = false;
-            this.speed = 17;
+            this.speed = 16;
+            this._pickWaypoint(null);
         }
     }
 }
