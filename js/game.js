@@ -524,20 +524,17 @@ class Game {
             if (!toMap(cd, px2)) continue;
             ctx2.fillRect(px2[0] - 1, px2[1] - 1, 2, 2);
         }
-        // landmarks
+        // landmarks: colour-coded dots only (no letter labels)
         const marks = [
-            [t.dirBowl, '#e8d090', 'К'],
-            [t.dirSalt, '#f0ece0', 'С'],
-            [t.dirBadland, '#c05830', 'Б'],
-            [t.axisMount, '#9a8a78', 'Г'],
+            [t.dirBowl, '#e8d090'],
+            [t.dirSalt, '#f0ece0'],
+            [t.dirBadland, '#c05830'],
+            [t.axisMount, '#9a8a78'],
         ];
-        ctx2.font = 'bold 15px monospace';
-        for (const [lm, colr, ch] of marks) {
+        for (const [lm, colr] of marks) {
             if (!toMap(lm, px2)) continue;
             ctx2.fillStyle = colr;
             ctx2.fillRect(px2[0] - 3, px2[1] - 3, 6, 6);
-            ctx2.fillStyle = '#000';
-            ctx2.fillText(ch, px2[0] + 5, px2[1] + 5);
         }
         // bike marker, rotated by the heading relative to north
         const p = this._mp.copy(b.pos).normalize();
