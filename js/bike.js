@@ -139,8 +139,18 @@ class Bike {
 
     _step(h, input, weather, sandFX, t) {
         const T = this._tmp, terrain = this.terrain;
-        // gravity
-        this.vel.addScaledVector(this.up, -CFG.G * h);   // gravity to the planet center
+        // gravity to the planet center; above ~250 m the thin air and the
+        // deeper gravity well pull the bike back (no escaping the planet)
+        const altNow = this.pos.length() - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
+        const gEff = CFG.G + (altNow > 250 ? Math.min(6, (altNow - 250) / 120) : 0);
+        this.vel.addScaledVector(this.up, -gEff * h);
+        if (altNow > 250) {
+            const vr = this.vel.dot(this.up);
+            if (vr > 0) {
+                const damp = Math.exp(-((altNow - 250) / 130) * 3 * h);
+                this.vel.addScaledVector(this.up, -vr * (1 - damp));
+            }
+        }
 
         const fwdFlat = this.fwdFlat(T.fwd);
         const right = T.right.copy(this.up).cross(fwdFlat);

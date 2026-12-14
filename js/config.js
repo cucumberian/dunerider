@@ -18,10 +18,10 @@ const CFG = {
     SUS_K: 12000,
     SUS_C: 1800,
     ENGINE_ACC: 20.0,
-    BRAKE_ACC: 14.0,
+    BRAKE_ACC: 18.0,
     TOP_SPEED: 83,
     SAND_GRIP: 0.62,     // base traction on soft sand
-    LAT_GRIP: 5.2,
+    LAT_GRIP: 6.5,
     SAND_DRAG: 1.2,      // extra resistance from sinking into sand
 
     // sand simulation
@@ -36,5 +36,5 @@ const CFG = {
 
     // PS1 look
     RENDER_SCALE: 0.34,  // internal render resolution scale
-    SNAP: 1.0 / 320.0,   // vertex snapping in screen space
+    SNAP: 1.0 / 640.0,   // vertex snapping in screen space
 };

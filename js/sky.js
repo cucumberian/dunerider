@@ -138,9 +138,9 @@ class Sky {
         for (let i = 0; i < 600; i++) {
             // uniform on the whole sphere: cos(theta) uniform in [-1, 1]
             const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 2 - 1);
-            sp[i * 3] = Math.sin(p) * Math.cos(t) * 6000;
-            sp[i * 3 + 1] = Math.cos(p) * 6000;
-            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * 6000;
+            sp[i * 3] = Math.sin(p) * Math.cos(t) * 16000;
+            sp[i * 3 + 1] = Math.cos(p) * 16000;
+            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * 16000;
         }
         sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
         this.stars = new THREE.Points(sg, new THREE.PointsMaterial({
@@ -211,7 +211,7 @@ class Sky {
         this.giantGroup.add(this.giant);
 
         // rings: flat bands of vertex-colored quads
-        const NB = 9, SEG = 30, r0 = 4400, r1 = 7200;
+        const NB = 7, SEG = 30, r0 = 4600, r1 = 7000;
         const pos = [], col = [];
         const bandCol = [[0.85, 0.72, 0.5], [0.6, 0.45, 0.32], [0.75, 0.62, 0.45], [0.5, 0.4, 0.3]];
         for (let b = 0; b < NB; b++) {
@@ -231,7 +231,7 @@ class Sky {
         rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
         rg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
         this.rings = new THREE.Mesh(rg, new THREE.MeshLambertMaterial({
-            vertexColors: true, transparent: true, opacity: 0.85,
+            vertexColors: true, transparent: true, opacity: 0.55,
             fog: false, side: THREE.DoubleSide,
         }));
         this.rings.frustumCulled = false;
@@ -374,8 +374,8 @@ class Sky {
 
         // weather blends fog toward storm orange and cuts visibility
         const storm = weather.stormFactor;
-        const fogCol = this._c.fog.clone().lerp(new THREE.Color(0xc07840), storm * 0.8);
-        const skyCol = this._c.sky.clone().lerp(new THREE.Color(0xb06030), storm * 0.85);
+        const fogCol = this._c.fog.clone().lerp(new THREE.Color(0x5a2c14), storm * 0.75);
+        const skyCol = this._c.sky.clone().lerp(new THREE.Color(0x140a06), storm * 0.8);
         this.fog.color.copy(fogCol);
         this.scene.background.copy(skyCol);
         const baseFar = 620 * (1 - storm * 0.75) * (1 - weather.hazeFactor * 0.35);

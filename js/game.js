@@ -108,8 +108,8 @@ class Game {
     _readInput() {
         const i = this.input, K = this.keys;
         if (this.cameraMode === 4) {
-            // free camera: the bike is parked
-            i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false;
+            // free camera: the bike parks (brakes to a stop)
+            i.throttle = 0; i.brake = 1; i.steer = 0; i.lean = 0; i.hop = false;
             return;
         }
         i.throttle = K.throttle ? 1 : 0;
@@ -282,7 +282,7 @@ class Game {
         for (let py = 0; py < S; py++) {
             const bb = (py / S * 2 - 1);
             for (let px = 0; px < S; px++) {
-                const aa = (px / S * 2 - 1);
+                const aa = -(px / S * 2 - 1);   // east on the right
                 d.copy(p).addScaledVector(right, aa * span).addScaledVector(upm, -bb * span).normalize();
                 const h = t.radiusAtXYZ(d.x, d.y, d.z) - t.R;
                 const o = (py * S + px) * 4;
@@ -310,7 +310,7 @@ class Game {
         for (const [lm, colr, ch] of marks) {
             const dp = lm.dot(p);
             if (dp < 0.12) continue;
-            const ax = lm.dot(right) / dp * (S / 2) / span;
+            const ax = -lm.dot(right) / dp * (S / 2) / span;
             const ay = -lm.dot(upm) / dp * (S / 2) / span;
             if (Math.abs(ax) > S / 2 - 6 || Math.abs(ay) > S / 2 - 6) continue;
             ctx2.fillStyle = colr;
@@ -329,7 +329,7 @@ class Game {
                 .normalize();
             const dp = cd.dot(p);
             if (dp < 0.2) continue;
-            const ax = cd.dot(right) / dp * (S / 2) / span;
+            const ax = -cd.dot(right) / dp * (S / 2) / span;
             const ay = -cd.dot(upm) / dp * (S / 2) / span;
             if (Math.abs(ax) > S / 2 || Math.abs(ay) > S / 2) continue;
             ctx2.fillRect(S / 2 + ax - 1, S / 2 + ay - 1, 3, 3);

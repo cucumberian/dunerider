@@ -574,6 +574,8 @@ class Planet {
 
     update(pos, dt, wind, windStrength) {
         this.frame++;
+        // ground track: stream by the surface point under the bike,
+        // so terrain stays while airborne
         const bd = this._bd.copy(pos).normalize();
         const NC = this.N / this.CCELLS;
         const reach = 7;    // chunks each direction (~900 m of arc)
