@@ -377,7 +377,7 @@ class Sky {
         const skyCol = this._c.sky.clone().lerp(new THREE.Color(0xb06030), storm * 0.85);
         this.fog.color.copy(fogCol);
         this.scene.background.copy(skyCol);
-        const baseFar = 900 * (1 - storm * 0.75) * (1 - weather.hazeFactor * 0.35);
+        const baseFar = 750 * (1 - storm * 0.75) * (1 - weather.hazeFactor * 0.35);
         this.fog.near = 40 + storm * 6;
         this.fog.far = Math.max(70, baseFar);
         this.fog.near = Math.min(this.fog.near, this.fog.far * 0.4);

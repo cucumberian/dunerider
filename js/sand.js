@@ -68,13 +68,18 @@ class SandFX {
             const i3 = i * 3;
             // radial sand gravity (toward planet center) + wind drag
             const il = 1 / (Math.hypot(p[i3], p[i3 + 1], p[i3 + 2]) || 1);
-            v[i3]     -= p[i3] * il * 3.0 * dt;
-            v[i3 + 1] -= p[i3 + 1] * il * 3.0 * dt;
-            v[i3 + 2] -= p[i3 + 2] * il * 3.0 * dt;
+            const ux = p[i3] * il, uy = p[i3 + 1] * il, uz = p[i3 + 2] * il;
+            v[i3]     -= ux * 3.0 * dt;
+            v[i3 + 1] -= uy * 3.0 * dt;
+            v[i3 + 2] -= uz * 3.0 * dt;
             const alt = 1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]);
             const near = Math.max(0, 1 - alt / 4);
-            v[i3]     += wind.x * 2.5 * near * dt;
-            v[i3 + 2] += wind.z * 2.5 * near * dt;
+            // wind along the local surface (tangent projection)
+            const wd = wind.x * ux + wind.y * uy + wind.z * uz;
+            const k = 2.5 * near * dt;
+            v[i3]     += (wind.x - ux * wd) * k;
+            v[i3 + 1] += (wind.y - uy * wd) * k;
+            v[i3 + 2] += (wind.z - uz * wd) * k;
             p[i3] += v[i3] * dt; p[i3 + 1] += v[i3 + 1] * dt; p[i3 + 2] += v[i3 + 2] * dt;
             if (1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]) < -0.4) {
                 L[i] = 0; p[i3 + 1] = -9999;

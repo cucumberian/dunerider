@@ -310,9 +310,12 @@ class Bike {
             this._drift = vSide / Math.max(1, this.vel.length());
             this.vel.addScaledVector(side, -vSide * Math.min(1, latG * h));
 
-            // storm wind pushes the bike
-            this.vel.x += weather.wind.x * weather.stormFactor * 0.05 * h;
-            this.vel.z += weather.wind.z * weather.stormFactor * 0.05 * h;
+            // storm wind pushes the bike along the local surface
+            const wd2 = weather.wind.x * this.up.x + weather.wind.y * this.up.y + weather.wind.z * this.up.z;
+            const wk = weather.stormFactor * 0.05 * h;
+            this.vel.x += (weather.wind.x - this.up.x * wd2) * wk;
+            this.vel.y += (weather.wind.y - this.up.y * wd2) * wk;
+            this.vel.z += (weather.wind.z - this.up.z * wd2) * wk;
 
             // hop
             if (input.hop && this.groundTime > 0) {
