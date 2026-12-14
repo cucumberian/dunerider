@@ -6,6 +6,13 @@
 // blows spice: it rises out of the sand along its own trail, a mound grows, a
 // crater opens and a plume of spice flies up. Sand is deformed through
 // Planet.deformSand (the world really changes); the worm is marked on the map.
+// world position of a trail point at a given segment radius / lift
+function worm_segPos(dirVec, rk, worm) {
+    const gy = worm.terrain.radiusAt(dirVec);
+    const rad = gy + rk * 0.42 - worm.depth + (worm.eruptLift || 0);
+    return dirVec.clone().multiplyScalar(rad);
+}
+
 class Worm {
     constructor(scene, terrain, startDir) {
         this.terrain = terrain;
@@ -40,6 +47,7 @@ class Worm {
         this.legTimer = 0;
         this.eruptTimer = 24;
         this.eruptT = -1;
+        this.eruptLift = 0;         // metres the head is raised during a blow
         this.eruptDir = new THREE.Vector3();
         this.eruptBaseDepth = 0;
 
@@ -205,10 +213,10 @@ class Worm {
         const k = step / (2.6 * Rw);
         // deep: a travelling hump only · shallow: hump + growing dip ·
         // surface: a real trench (center goes BELOW the old surface) + berms
-        const ridgeA = 2.6 - 1.8 * sb;       // travelling hump over the body
-        const furrowD = 4.4 * sb;            // trench once it is near the surface
-        const bermA = 3.4 * sb;
-        const wakeA = 1.2 - 0.6 * sb;        // sand settling back behind it
+        const ridgeA = 4.2 - 2.8 * sb;       // travelling hump over the body
+        const furrowD = 5.2 * sb;            // trench once it is near the surface
+        const bermA = 4.0 * sb;
+        const wakeA = 1.8 - 0.8 * sb;        // sand settling back behind it
         this.terrain.deformSand(this.dir, 2.2 * Rw, (ox, oy, oz, ang) => {
             const along = ox * hd.x + oy * hd.y + oz * hd.z;
             const lat = ox * sd.x + oy * sd.y + oz * sd.z;
@@ -242,8 +250,13 @@ class Worm {
             const g = this.segGroups[k];
             const rk = this._segRadius(k);
             const gy = this.terrain.radiusAt(tr.d);
-            // depth > 0 buries it, depth < 0 lifts it out of the sand (eruption)
-            const rad = gy + rk * 0.42 - tr.depth;
+            // depth > 0 buries it; during an eruption the front of the body is
+            // raised in an ARCH (head highest, decaying over ~7 segments) so the
+            // head stays connected to the body instead of flying off it
+            const archK = 7;
+            const lift = this.eruptLift > 0 && k < archK
+                ? this.eruptLift * Math.pow(1 - k / archK, 1.35) : 0;
+            const rad = gy + rk * 0.42 - tr.depth + lift;
             if (tr.depth > rk * 2.6) { g.visible = false; continue; }
             g.visible = true;
             anyVisible = true;
@@ -268,7 +281,7 @@ class Worm {
     headPos(out) {
         const tr = this.trail[0];
         const rk = this._segRadius(0);
-        const rad = this.terrain.radiusAt(tr.d) + rk * 0.42 - tr.depth;
+        const rad = this.terrain.radiusAt(tr.d) + rk * 0.42 - tr.depth + this.eruptLift;
         return out.copy(tr.d).multiplyScalar(rad);
     }
 
@@ -285,10 +298,10 @@ class Worm {
         // keeps its depth -> a smooth curve emerging from the sand
         const rise = T < 3.4 ? Math.min(1, T / 1.1)
             : Math.max(0, 1 - (T - 3.4) / (dur - 3.4));
-        const liftTop = this.radius * 3.4;               // ~58 m out of the sand
-        this.depth = base + (-liftTop - base) * rise;
+        const liftTop = this.radius * 3.6;               // ~60 m out of the sand
+        this.eruptLift = liftTop * rise;
         this.trail[0].d.copy(d);
-        this.trail[0].depth = this.depth;
+        this.trail[0].depth = base;
 
         // mound growth (first 3.2 s)
         if (T < 3.2) {
@@ -313,13 +326,16 @@ class Worm {
             const up = 1 - Math.abs((T - 2.6) / 2.8);
             const n = Math.max(2, Math.round(24 * up * dt * 12));
             const hp = this.headPos(this._v3);
-            // mouth direction: along the head tangent
-            const fwd = this._v.copy(this.trail[0].d).sub(this.trail[1].d).normalize();
+            // mouth direction: from the next segment to the head (vertical
+            // while it is raised out of the sand)
+            const fwd = this._v.copy(worm_segPos(this.trail[0].d, 0, this))
+                .sub(worm_segPos(this.trail[1].d, this._segRadius(1), this)).normalize();
             spiceFX.burst(hp.x, hp.y, hp.z, fwd.x, fwd.y, fwd.z, n, 26 + 16 * up, 2.8, 2.6);
         }
 
         if (T >= dur) {
             this.eruptT = -1;
+            this.eruptLift = 0;
             this.eruptTimer = 22 + Math.random() * 22;
             this.dir.copy(d);
             this.depth = base;

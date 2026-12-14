@@ -585,30 +585,35 @@ class Game {
         ctx2.fillStyle = this.weather.state === 'STORM' ? '#ffb060' : '#ffe9c8';
         ctx2.fillText(wname, W - 10, 21);
         ctx2.textAlign = 'left';
+        // ---- wind on the map: arrow (bearing from north) + speed -----------
+        {
+            const wl = this.weather.windLocal || this.weather.wind;
+            const east = (this._wE || (this._wE = new THREE.Vector3())).crossVectors(spin, p).normalize();
+            const north = (this._wN || (this._wN = new THREE.Vector3())).crossVectors(p, east).normalize();
+            const wang = Math.atan2(wl.dot(east), wl.dot(north));
+            ctx2.fillStyle = 'rgba(0,0,0,0.55)';
+            ctx2.fillRect(4, W - 26, W - 8, 22);
+            ctx2.save();
+            ctx2.translate(24, W - 15);
+            ctx2.rotate(wang);
+            ctx2.fillStyle = '#9fe0ff';
+            ctx2.beginPath();
+            ctx2.moveTo(0, -9);
+            ctx2.lineTo(-5, 6);
+            ctx2.lineTo(0, 3);
+            ctx2.lineTo(5, 6);
+            ctx2.closePath();
+            ctx2.fill();
+            ctx2.restore();
+            ctx2.font = 'bold 15px monospace';
+            ctx2.fillStyle = '#ffe9c8';
+            ctx2.fillText('ветер ' + Math.round(this.weather.windSpeed * 3.6) + ' км/ч', 42, W - 9);
+        }
     }
 
     _updateHud() {
         const b = this.bike, s = this.sky, w = this.weather;
         document.getElementById('speed').textContent = Math.round(b.speedKmh);
-        document.getElementById('clock').textContent = s.clockString();
-        document.getElementById('wname').textContent = w.name();
-        document.getElementById('windv').textContent = Math.round(w.windSpeed * 3.6) + ' км/ч';
-        // wind arrow relative to camera heading
-        // wind arrow relative to the camera heading, measured in the local
-        // tangent plane (a world XZ angle is meaningless on a sphere)
-        const up = this._hudUp || (this._hudUp = new THREE.Vector3());
-        up.copy(this.bike.pos).normalize();
-        const camF = this._hudF || (this._hudF = new THREE.Vector3());
-        camF.copy(this.camLook).sub(this.camera.position).addScaledVector(up, -this.camLook.dot(up));
-        if (camF.lengthSq() < 1e-6) camF.copy(this.bike.heading);
-        camF.normalize();
-        const camR = this._hudR || (this._hudR = new THREE.Vector3());
-        camR.crossVectors(up, camF).normalize();
-        const wd = w.windLocal || w.wind;
-        const windAng = Math.atan2(wd.dot(camR), wd.dot(camF));
-        const camAng = 0;
-        document.getElementById('arrow').style.transform =
-            'rotate(' + Math.round((windAng - camAng) * 180 / Math.PI) + 'deg)';
         document.getElementById('odo').textContent = (this.odometer / 1000).toFixed(2) + ' км';
         const bf = document.getElementById('boostfill');
         if (bf) {
