@@ -1,0 +1,76 @@
+// Sand particle FX: wheel spray and ambient wind-blown dust.
+class SandFX {
+    constructor(scene, terrain) {
+        this.terrain = terrain;
+        this.MAX = 2200;
+        this.pos = new Float32Array(this.MAX * 3);
+        this.vel = new Float32Array(this.MAX * 3);
+        this.life = new Float32Array(this.MAX);
+        for (let i = 0; i < this.MAX; i++) this.pos[i * 3 + 1] = -9999;
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+        this.points = new THREE.Points(g, new THREE.PointsMaterial({
+            color: 0xd9b26a, size: 0.55, transparent: true, opacity: 0.85,
+            depthWrite: false, sizeAttenuation: true,
+        }));
+        this.points.frustumCulled = false;
+        scene.add(this.points);
+        this.cursor = 0;
+        this.dustTimer = 0;
+    }
+
+    spawn(x, y, z, vx, vy, vz, life) {
+        const i = this.cursor; this.cursor = (this.cursor + 1) % this.MAX;
+        this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
+        this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
+        this.life[i] = life;
+    }
+
+    // sand kicked up by a wheel; n scales with slip/speed
+    wheel(x, y, z, vx, vz, n, up = 3.2) {
+        for (let k = 0; k < n; k++) {
+            const a = Math.random() * Math.PI * 2, sp = Math.random() * 2.4;
+            this.spawn(
+                x + (Math.random() - 0.5) * 0.4, y + 0.1, z + (Math.random() - 0.5) * 0.4,
+                vx * 0.35 + Math.cos(a) * sp, up * (0.4 + Math.random() * 0.9), vz * 0.35 + Math.sin(a) * sp,
+                0.6 + Math.random() * 0.8
+            );
+        }
+    }
+
+    update(dt, wind, camera, storm) {
+        // ambient dust carried by the wind near the camera
+        this.dustTimer -= dt;
+        const rate = 0.02 + storm * 0.16;
+        if (this.dustTimer <= 0) {
+            this.dustTimer = rate;
+            const n = 4 + Math.floor(storm * 40);
+            for (let k = 0; k < n; k++) {
+                const ang = Math.random() * Math.PI * 2;
+                const dist = 6 + Math.random() * 34;
+                const x = camera.position.x + Math.cos(ang) * dist - wind.x * 0.5;
+                const z = camera.position.z + Math.sin(ang) * dist - wind.z * 0.5;
+                const gy = this.terrain.height(x, z);
+                this.spawn(x, gy + 0.15 + Math.random() * 2.4, z,
+                    wind.x * (0.5 + Math.random() * 0.5), 0.4 + Math.random(), wind.z * (0.5 + Math.random() * 0.5),
+                    1.6 + Math.random() * 1.6);
+            }
+        }
+        // integrate
+        const p = this.pos, v = this.vel, L = this.life;
+        for (let i = 0; i < this.MAX; i++) {
+            if (L[i] <= 0) continue;
+            L[i] -= dt;
+            if (L[i] <= 0) { p[i * 3 + 1] = -9999; continue; }
+            const i3 = i * 3;
+            // light sand gravity + wind drag (stronger near the ground)
+            v[i3 + 1] -= 3.0 * dt;
+            const near = Math.max(0, 1 - p[i3 + 1] / 4);
+            v[i3]     += wind.x * 2.5 * near * dt;
+            v[i3 + 2] += wind.z * 2.5 * near * dt;
+            p[i3] += v[i3] * dt; p[i3 + 1] += v[i3 + 1] * dt; p[i3 + 2] += v[i3 + 2] * dt;
+            if (p[i3 + 1] < this.terrain.height(p[i3], p[i3 + 2]) - 0.4) { L[i] = 0; p[i3 + 1] = -9999; }
+        }
+        this.points.geometry.attributes.position.needsUpdate = true;
+    }
+}

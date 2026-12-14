@@ -1,0 +1,200 @@
+// Game orchestration: renderer, camera, input, tricks/scoring, HUD.
+class Game {
+    constructor() {
+        this.input = { throttle: 0, brake: 0, steer: 0, lean: 0, hop: false };
+        this.keys = {};
+        this.odometer = 0;
+        this.lastHud = 0;
+        this.trickTimer = 0;
+        this.cameraMode = 0;
+    }
+
+    init() {
+        const canvas = document.getElementById('scene');
+        this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+        this.renderer.setPixelRatio(1);
+        this.scene = new THREE.Scene();
+        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 1200);
+
+        this.sky = new Sky(this.scene);
+        this.weather = new Weather(42);
+        this.terrain = new Terrain(this.scene, 7);
+        this.sand = new SandFX(this.scene, this.terrain);
+        this.bike = new Bike(this.scene, this.terrain);
+
+        this._bindInput();
+        this._resize();
+        window.addEventListener('resize', () => this._resize());
+        this.clock = new THREE.Clock();
+        this.camPos = new THREE.Vector3(0, 6, 310);
+        this.camLook = new THREE.Vector3();
+        this.shake = 0;
+    }
+
+    _resize() {
+        const w = Math.max(4, Math.floor(window.innerWidth * CFG.RENDER_SCALE));
+        const h = Math.max(3, Math.floor(window.innerHeight * CFG.RENDER_SCALE));
+        this.renderer.setSize(w, h, false);
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjectionMatrix();
+        this.terrain.setSnapRes(w, h);
+    }
+
+    _bindInput() {
+        const map = {
+            KeyW: 'throttle', ArrowUp: 'throttle',
+            KeyS: 'brake', ArrowDown: 'brake',
+            KeyA: 'left', ArrowLeft: 'left',
+            KeyD: 'right', ArrowRight: 'right',
+            KeyQ: 'leanBack', KeyE: 'leanFwd',
+            Space: 'hop', KeyR: 'reset', KeyC: 'cam',
+        };
+        window.addEventListener('keydown', (e) => {
+            const k = map[e.code];
+            if (k) { e.preventDefault(); this.keys[k] = true; }
+            if (e.code === 'KeyR' && this.keys.reset) this._respawn();
+            if (e.code === 'KeyC' && this.keys.cam) this.cameraMode = (this.cameraMode + 1) % 2;
+        });
+        window.addEventListener('keyup', (e) => {
+            const k = map[e.code];
+            if (k) this.keys[k] = false;
+        });
+        window.addEventListener('blur', () => { this.keys = {}; });
+    }
+
+    _readInput() {
+        const i = this.input, K = this.keys;
+        i.throttle = K.throttle ? 1 : 0;
+        i.brake = K.brake ? 1 : 0;
+        i.steer = (K.left ? 1 : 0) - (K.right ? 1 : 0);
+        let lean = (K.leanBack ? 1 : 0) - (K.leanFwd ? 1 : 0);
+        if (!lean && !this.bike.contacts[0] && !this.bike.contacts[1]) {
+            lean = (K.throttle ? 1 : 0) - (K.brake ? 1 : 0);   // in air W/S pitch too
+        }
+        i.lean = lean;
+        this.bike.setSteerVis(i.steer);
+    }
+
+    _respawn() {
+        const b = this.bike;
+        b.pos.set(0, 3, 300); b.vel.set(0, 0, 0);
+        b.yaw = Math.PI; b.pitch = 0; b.roll = 0;
+        b.pitchRate = 0; b.yawRate = 0;
+        b.crashed = false; b.crashTimer = 0;
+        b.up.set(0, 1, 0);
+    }
+
+    // ---- trick feedback (no score, just names) ----
+    _processEvents() {
+        const b = this.bike;
+        while (b.events.length) {
+            const ev = b.events.shift();
+            if (ev.type === 'crash') {
+                this._popup('ПАДЕНИЕ!', true);
+                this.shake = 0.6;
+                continue;
+            }
+            if (ev.type === 'land') {
+                if (ev.airTime > 0.35) {
+                    const flips = Math.floor((Math.abs(ev.rot) + 0.9) / (Math.PI * 2));
+                    if (flips > 0) {
+                        const nm = ev.rot > 0 ? 'БЭКФЛИП' : 'ФРОНТФЛИП';
+                        this._popup((flips > 1 ? ['ДВОЙНОЙ ', 'ТРОЙНОЙ ', 'МЕГА '][Math.min(flips - 2, 2)] : '') + nm + '!');
+                    } else {
+                        this._popup('ПОЛЁТ ' + ev.airTime.toFixed(1) + 'с');
+                    }
+                }
+            } else if (ev.type === 'wheelie') {
+                this._popup('ВИЛЛИ!');
+            } else if (ev.type === 'stoppie') {
+                this._popup('СТОППИ!');
+            }
+        }
+    }
+
+    _popup(text, bad) {
+        const el = document.getElementById('popup');
+        el.textContent = text;
+        el.className = bad ? 'bad show' : 'show';
+        void el.offsetWidth;
+        this.trickTimer = 2.2;
+    }
+
+    _updateCamera(dt) {
+        const b = this.bike;
+        const T = new THREE.Vector3();
+        b.fwdFlat(T);
+        const spd = b.vel.length();
+        const dist = (this.cameraMode ? 10.5 : 7.2) + spd * 0.06;
+        const height = (this.cameraMode ? 4.6 : 3.1) + b.airTime * 0.8;
+        const target = T.copy(b.pos).addScaledVector(T, 0); // placeholder
+        const behind = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
+        const want = new THREE.Vector3().copy(b.pos)
+            .addScaledVector(behind, dist).add(new THREE.Vector3(0, height, 0));
+        // keep camera above the sand
+        const gh = this.terrain.height(want.x, want.z) + 1.2;
+        if (want.y < gh) want.y = gh;
+        const k = 1 - Math.exp(-dt * 5);
+        this.camPos.lerp(want, k);
+        const look = new THREE.Vector3().copy(b.pos)
+            .addScaledVector(new THREE.Vector3(Math.sin(b.yaw), 0, Math.cos(b.yaw)), 4);
+        this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
+        // storm shake
+        this.shake = Math.max(0, this.shake - dt * 1.4);
+        const sh = this.shake + this.weather.stormFactor * 0.12;
+        this.camera.position.copy(this.camPos);
+        if (sh > 0.001) {
+            this.camera.position.x += (Math.random() - 0.5) * sh;
+            this.camera.position.y += (Math.random() - 0.5) * sh;
+        }
+        this.camera.lookAt(this.camLook);
+    }
+
+    _updateHud() {
+        const b = this.bike, s = this.sky, w = this.weather;
+        document.getElementById('speed').textContent = Math.round(b.speedKmh);
+        document.getElementById('clock').textContent = s.clockString();
+        document.getElementById('wname').textContent = w.name();
+        document.getElementById('windv').textContent = Math.round(w.windSpeed * 3.6) + ' км/ч';
+        // wind arrow relative to camera heading
+        const windAng = Math.atan2(w.wind.x, w.wind.z);
+        const camAng = Math.atan2(
+            this.camLook.x - this.camera.position.x,
+            this.camLook.z - this.camera.position.z);
+        document.getElementById('arrow').style.transform =
+            'rotate(' + Math.round((windAng - camAng) * 180 / Math.PI) + 'deg)';
+        document.getElementById('odo').textContent = (this.odometer / 1000).toFixed(2) + ' км';
+        document.getElementById('gear').textContent =
+            b.crashed ? '!' : (b.air ? 'AIR ' + b.airTime.toFixed(1) + 'с' :
+            (b.wheelieTime > 0.3 ? 'WHEELIE' : ''));
+    }
+
+    start() {
+        const loop = () => {
+            requestAnimationFrame(loop);
+            const dt = Math.min(this.clock.getDelta(), 1 / 25);
+            this._readInput();
+            if (window._drive) { this.input.throttle = 1; this.input.steer = 0; this.input.lean = 0; }
+            this.weather.update(dt);
+            this.sky.update(dt, this.weather);
+            this.bike.update(dt, this.input, this.weather, this.sand);
+            this.terrain.update(this.bike.pos.x, this.bike.pos.z, dt,
+                this.weather.wind, this.weather.strength());
+            this.sand.update(dt, this.weather.wind, this.camera, this.weather.stormFactor);
+            this.sky.updateVisuals(this.camera);
+            this.bike.setHeadlight(this.sky.nightFactor > 0.5);
+            this._updateCamera(dt);
+            this._processEvents();
+            this.odometer += this.bike.vel.length() * dt;
+            if (this.input.hop) this.input.hop = false;
+            this.lastHud += dt;
+            if (this.lastHud > 0.12) { this.lastHud = 0; this._updateHud(); }
+            if (this.trickTimer > 0) {
+                this.trickTimer -= dt;
+                if (this.trickTimer <= 0) document.getElementById('popup').className = '';
+            }
+            this.renderer.render(this.scene, this.camera);
+        };
+        requestAnimationFrame(loop);
+    }
+}

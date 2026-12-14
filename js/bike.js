@@ -1,0 +1,345 @@
+// Motocross bike: spring suspension on deformable sand, traction, wheelies,
+// flips in the air, crashes. Simplified rigid body with 2 suspension wheels.
+function normAngle(a) {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+}
+
+class Bike {
+    constructor(scene, terrain) {
+        this.terrain = terrain;
+        this.pos = new THREE.Vector3(0, 3, 300);
+        this.vel = new THREE.Vector3();
+        this.yaw = Math.PI;                 // face north, into the dunes
+        this.pitch = 0; this.roll = 0;
+        this.pitchRate = 0; this.yawRate = 0;
+        this.up = new THREE.Vector3(0, 1, 0);
+        this.contacts = [false, false];     // front, rear
+        this.lens = [CFG.SUS_REST, CFG.SUS_REST];
+        this.prevLens = [CFG.SUS_REST, CFG.SUS_REST];
+        this.springF = 0;
+        this.groundTime = 0;
+        this.sink = 0;
+        // tricks
+        this.air = false; this.airTime = 0; this.rotAcc = 0;
+        this.wheelieTime = 0; this.wheelieAwarded = false;
+        this.stoppieTime = 0;
+        // crash
+        this.crashed = false; this.crashTimer = 0;
+        this.events = [];
+        this.speedKmh = 0;
+        this._tmp = { n: new THREE.Vector3(), right: new THREE.Vector3(), fwd: new THREE.Vector3(),
+                      fwdP: new THREE.Vector3(), off: new THREE.Vector3(), w: new THREE.Vector3(),
+                      velH: new THREE.Vector3(), side: new THREE.Vector3() };
+        this._buildMesh(scene);
+    }
+
+    _buildMesh(scene) {
+        const g = this.group = new THREE.Group();
+        const bodyMat = new THREE.MeshLambertMaterial({ color: 0xd06820 });
+        const darkMat = new THREE.MeshLambertMaterial({ color: 0x2a2a30 });
+        const tireMat = new THREE.MeshLambertMaterial({ color: 0x1c1c20 });
+        const skinMat = new THREE.MeshLambertMaterial({ color: 0xc8a078 });
+        const suitMat = new THREE.MeshLambertMaterial({ color: 0x8a7a52 });
+
+        const box = (w, h, d, mat, x, y, z, rx = 0) => {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            m.position.set(x, y, z); m.rotation.x = rx;
+            g.add(m); return m;
+        };
+        // frame: forward is +z
+        this.frame = box(0.28, 0.3, 1.5, bodyMat, 0, 0.1, 0);
+        box(0.4, 0.32, 0.55, bodyMat, 0, 0.32, 0.15);          // tank
+        box(0.36, 0.14, 0.6, darkMat, 0, 0.38, -0.35);         // seat
+        box(0.1, 0.5, 0.1, darkMat, 0, 0.45, 0.62, 0.35);      // front fork
+        this.bar = box(0.62, 0.08, 0.08, darkMat, 0, 0.72, 0.58);
+        box(0.09, 0.42, 0.09, darkMat, 0, 0.42, -0.62, -0.3);  // rear shock
+        // wheels
+        const wg = new THREE.CylinderGeometry(CFG.WHEEL_R, CFG.WHEEL_R, 0.22, 10);
+        this.wheelF = new THREE.Mesh(wg, tireMat);
+        this.wheelF.rotation.z = Math.PI / 2;
+        this.wheelF.position.set(0, -CFG.SUS_REST, 0.75);
+        g.add(this.wheelF);
+        this.wheelR = new THREE.Mesh(new THREE.CylinderGeometry(CFG.WHEEL_R * 1.08, CFG.WHEEL_R * 1.08, 0.26, 10), tireMat);
+        this.wheelR.rotation.z = Math.PI / 2;
+        this.wheelR.position.set(0, -CFG.SUS_REST, -0.75);
+        g.add(this.wheelR);
+        // rider
+        this.rider = new THREE.Group();
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.52, 0.24), suitMat);
+        torso.position.set(0, 0.75, -0.1); torso.rotation.x = 0.35;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 6, 5), skinMat);
+        head.position.set(0, 1.12, 0.08);
+        const armL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.5, 0.09), suitMat);
+        armL.position.set(-0.2, 0.72, 0.3); armL.rotation.x = 0.9;
+        const armR = armL.clone(); armR.position.x = 0.2;
+        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.45, 0.14), suitMat);
+        legL.position.set(-0.18, 0.38, -0.25); legL.rotation.x = -0.7;
+        const legR = legL.clone(); legR.position.x = 0.18;
+        this.rider.add(torso, head, armL, armR, legL, legR);
+        this.riderTorso = torso;
+        g.add(this.rider);
+        // headlight (night)
+        this.light = new THREE.SpotLight(0xffeecc, 0, 60, 0.5, 0.5, 1.2);
+        this.light.position.set(0, 0.6, 0.7);
+        g.add(this.light);
+        this.lightTarget = new THREE.Object3D();
+        this.lightTarget.position.set(0, 0, 25);
+        g.add(this.lightTarget);
+        this.light.target = this.lightTarget;
+        scene.add(g);
+        this.wheelRot = 0;
+    }
+
+    setHeadlight(on) { this.light.intensity = on ? 2.2 : 0; }
+
+    fwdFlat(out) { return out.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
+
+    _step(h, input, weather, sandFX, t) {
+        const T = this._tmp, terrain = this.terrain;
+        // gravity
+        this.vel.y -= CFG.G * h;
+
+        const fwdFlat = this.fwdFlat(T.fwd);
+        const right = T.right.copy(this.up).cross(fwdFlat).normalize();
+        const fwd = T.fwd.copy(right).cross(this.up).normalize();
+        const fwdP = T.fwdP.copy(fwd).multiplyScalar(Math.cos(this.pitch))
+            .addScaledVector(this.up, Math.sin(this.pitch));
+
+        // suspension raycasts
+        this.prevLens[0] = this.lens[0]; this.prevLens[1] = this.lens[1];
+        this.springF = 0;
+        let contacts = 0;
+        for (let i = 0; i < 2; i++) {
+            const sgn = i === 0 ? 1 : -1;   // 0=front, 1=rear
+            const wx = this.pos.x + fwdFlat.x * CFG.WHEELBASE / 2 * sgn;
+            const wz = this.pos.z + fwdFlat.z * CFG.WHEELBASE / 2 * sgn;
+            const gy = terrain.height(wx, wz);
+            let len = this.pos.y - gy - CFG.WHEEL_R;
+            len = THREE.MathUtils.clamp(len, 0, CFG.SUS_MAX);
+            this.lens[i] = len;
+            const comp = CFG.SUS_REST - len;
+            const contact = comp > 0.002;
+            this.contacts[i] = contact;
+            if (contact) {
+                contacts++;
+                const cv = (this.prevLens[i] - len) / h;
+                let f = CFG.SUS_K * comp + CFG.SUS_C * cv;
+                f = THREE.MathUtils.clamp(f, 0, 3200);
+                this.springF += f;
+                // pitch torque from suspension forces
+                this.pitchRate += (i === 1 ? f : -f) * (CFG.WHEELBASE / 2) / 150 * h * 0.8;
+                // record contact point for FX
+                T.w.set(wx, gy + CFG.WHEEL_R * 0.4, wz);
+                if (i === 1) this._rearContact = T.w.clone();
+                else this._frontContact = T.w.clone();
+            }
+        }
+        const anyContact = contacts > 0;
+        if (anyContact) this.groundTime = 0.18; else this.groundTime -= h;
+
+        // align up axis with ground normal when grounded
+        if (contacts === 2 || (contacts === 1 && !this.air)) {
+            terrain.normal(this.pos.x, this.pos.z, T.n);
+            if (this.vel.y < 1) this.up.lerp(T.n, Math.min(1, 8 * h)).normalize();
+        }
+
+        // slope along heading -> target pitch on the ground
+        const hF = terrain.height(this.pos.x + fwdFlat.x * 1.5, this.pos.z + fwdFlat.z * 1.5);
+        const hB = terrain.height(this.pos.x - fwdFlat.x * 1.5, this.pos.z - fwdFlat.z * 1.5);
+        const groundPitch = Math.atan2(hF - hB, 3);
+
+        if (this.crashed) {
+            this.crashTimer -= h;
+            this.vel.multiplyScalar(Math.max(0, 1 - 3 * h));
+            this.roll += ((Math.sin(this.crashTimer * 9) * 0.5 + 0.9) - this.roll) * 4 * h;
+            this.pitch += (groundPitch - this.pitch) * 3 * h;
+            if (this.crashTimer <= 0) {
+                this.crashed = false; this.roll = 0;
+                this.pitch = groundPitch; this.pitchRate = 0;
+            }
+        } else {
+            // pitch control
+            const lean = input.lean;
+            if (anyContact) {
+                this.pitchRate += (groundPitch - this.pitch) * 6 * h;
+                this.pitchRate -= this.pitchRate * 3 * h;
+                this.pitchRate += lean * 4.2 * h;
+                // keep wheelies/stoppies within sane bounds
+                const lim = this.contacts[1] ? 1.25 : -0.55;
+                if (this.pitch > lim && lean > 0 && this.contacts[1]) this.pitchRate -= 6 * h;
+                if (this.pitch < lim && lean < 0 && this.contacts[0]) this.pitchRate += 6 * h;
+            } else {
+                this.pitchRate += lean * 3.8 * h;
+                this.rotAcc += this.pitchRate * h;
+            }
+            this.pitch += this.pitchRate * h;
+            this.pitch = THREE.MathUtils.clamp(this.pitch, -1.1, 2.9);
+
+            // steering
+            const speed = this.vel.length();
+            const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
+            const steerAuth = anyContact ? 1 : 0.35;
+            const targetYawRate = input.steer * 2.3 * Math.min(1, speed / 7) * steerAuth * dirF;
+            this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
+            this.yaw += this.yawRate * h;
+            const rollTarget = -input.steer * (0.28 + speed * 0.006) + lean * 0.25;
+            this.roll += (rollTarget - this.roll) * Math.min(1, 5 * h);
+
+            // engine + brake
+            const grip = weather.gripMul() * (this.sink > 0.5 ? 0.7 : 1);
+            const n = T.n; terrain.normal(this.pos.x, this.pos.z, n);
+            const climb = THREE.MathUtils.clamp(1 - (1 - n.y) * 2.2, 0.12, 1);
+            if (this.contacts[1] && input.throttle > 0 && this.vel.dot(fwdFlat) < CFG.TOP_SPEED) {
+                let drive = CFG.ENGINE_ACC * input.throttle * grip * climb;
+                if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
+                this.vel.addScaledVector(fwdP, drive * h);
+            }
+            const velH = T.velH.copy(this.vel); velH.y = 0;
+            const vLen = velH.length();
+            if (input.brake > 0 && anyContact) {
+                const dec = Math.min(CFG.BRAKE_ACC * input.brake * h, vLen);
+                if (vLen > 0.01) this.vel.addScaledVector(velH.normalize(), -dec);
+            }
+            // drag: aero + rolling + sinking into soft sand
+            if (vLen > 0.02) {
+                const dragA = 0.008 * vLen * vLen + (anyContact ? CFG.SAND_DRAG * this.sink * (1 + weather.stormFactor) : 0);
+                const dec = Math.min(dragA * h, vLen);
+                this.vel.addScaledVector(velH.normalize(), -dec);
+            }
+            // lateral grip (drift when braking into a turn)
+            const side = T.side.copy(this.up).cross(fwd).normalize();
+            let latG = CFG.LAT_GRIP * weather.gripMul();
+            if (input.brake > 0.4 && Math.abs(input.steer) > 0.3) latG *= 0.3;
+            if (!this.contacts[1]) latG *= 0.55;
+            const vSide = this.vel.dot(side);
+            this.vel.addScaledVector(side, -vSide * Math.min(1, latG * h));
+
+            // storm wind pushes the bike
+            this.vel.x += weather.wind.x * weather.stormFactor * 0.16 * h;
+            this.vel.z += weather.wind.z * weather.stormFactor * 0.16 * h;
+
+            // hop
+            if (input.hop && this.groundTime > 0) {
+                this.vel.addScaledVector(this.up, 4.4);
+                this.groundTime = 0;
+                input.hop = false;
+            }
+        }
+
+        // normal force from suspension
+        this.vel.addScaledVector(this.up, (this.springF / CFG.MASS) * h);
+
+        // integrate
+        this.pos.addScaledVector(this.vel, h);
+
+        // hard ground clamp
+        const gh = terrain.height(this.pos.x, this.pos.z);
+        if (this.pos.y < gh + 0.22) {
+            this.pos.y = gh + 0.22;
+            if (this.vel.y < 0) this.vel.y *= -0.12;
+        }
+        // world bounds
+        const B = terrain.HALF - 8;
+        if (Math.abs(this.pos.x) > B) { this.pos.x = Math.sign(this.pos.x) * B; this.vel.x *= -0.3; }
+        if (Math.abs(this.pos.z) > B) { this.pos.z = Math.sign(this.pos.z) * B; this.vel.z *= -0.3; }
+
+        // sink factor for drag / spray
+        let sinkAcc = 0, cnt = 0;
+        for (let i = 0; i < 2; i++) if (this.contacts[i]) { sinkAcc += (CFG.SUS_REST - this.lens[i]) / CFG.SUS_REST; cnt++; }
+        this.sink += ((cnt ? sinkAcc / cnt : 0) - this.sink) * Math.min(1, 10 * h);
+
+        // sand spray from wheels
+        if (sandFX && !this.crashed) {
+            const spd = this.vel.length();
+            for (let i = 0; i < 2; i++) {
+                if (!this.contacts[i]) continue;
+                const cp = i === 1 ? this._rearContact : this._frontContact;
+                if (!cp) continue;
+                const intensity = this.sink * spd * (i === 1 ? (0.5 + input.throttle) : 0.4);
+                const n = Math.min(22, Math.floor(intensity * 2.2));
+                if (n > 0) sandFX.wheel(cp.x, cp.y, cp.z, this.vel.x, this.vel.z, n);
+            }
+            // carving tracks into the sand
+            if (spd > 1.5) {
+                const depth = Math.min(1.6, 0.4 + this.sink * 2.2) * Math.min(1, spd / 12);
+                for (let i = 0; i < 2; i++) {
+                    if (!this.contacts[i]) continue;
+                    const cp = i === 1 ? this._rearContact : this._frontContact;
+                    if (cp) terrain.carve(cp.x, cp.z, depth);
+                }
+            }
+        }
+
+        // trick bookkeeping: grounded means groundTime > 0 (hysteresis,
+        // so momentary contact flicker doesn't count as landing)
+        if (this.groundTime <= 0) {
+            if (!this.air) { this.air = true; this.airTime = 0; this.rotAcc = 0; }
+            this.airTime += h;
+        } else if (this.air) {
+            this.air = false;
+            // harsh landing check
+            const mismatch = Math.abs(normAngle(this.pitch - groundPitch));
+            if (mismatch > 0.95 && this.vel.length() > 8) {
+                this.crashed = true; this.crashTimer = 1.4;
+                this.vel.multiplyScalar(0.25);
+                this.events.push({ type: 'crash' });
+            } else {
+                if (!this.crashed && this.airTime > 0.3)
+                    this.events.push({ type: 'land', airTime: this.airTime, rot: this.rotAcc });
+                this.pitchRate = 0;
+            }
+            this.rotAcc = 0;
+        }
+        // wheelies / stoppies
+        if (!this.crashed && anyContact) {
+            if (this.contacts[1] && !this.contacts[0] && this.pitch > 0.15 && this.vel.length() > 4) {
+                this.wheelieTime += h;
+                if (this.wheelieTime > 1.2 && !this.wheelieAwarded) {
+                    this.wheelieAwarded = true;
+                    this.events.push({ type: 'wheelie', time: this.wheelieTime });
+                }
+            } else if (this.contacts[0] && !this.contacts[1] && this.pitch < -0.12) {
+                this.stoppieTime += h;
+                if (this.stoppieTime > 1.0 && !this.wheelieAwarded) {
+                    this.wheelieAwarded = true;
+                    this.events.push({ type: 'stoppie', time: this.stoppieTime });
+                }
+            } else {
+                this.wheelieTime = 0; this.stoppieTime = 0; this.wheelieAwarded = false;
+            }
+        }
+    }
+
+    update(dt, input, weather, sandFX) {
+        const sub = 2, h = dt / sub;
+        for (let s = 0; s < sub; s++) this._step(h, input, weather, sandFX);
+        this.speedKmh = this.vel.length() * 3.6;
+        this._updateMesh(dt);
+    }
+
+    _updateMesh(dt) {
+        const T = this._tmp;
+        const fwdFlat = this.fwdFlat(T.fwd);
+        const right = T.right.copy(this.up).cross(fwdFlat).normalize();
+        const fwdP = T.fwd.copy(right).cross(this.up).normalize()
+            .multiplyScalar(Math.cos(this.pitch)).addScaledVector(this.up, Math.sin(this.pitch));
+        const m = new THREE.Matrix4().makeBasis(right, this.up, fwdP);
+        this.group.quaternion.setFromRotationMatrix(m);
+        this.group.position.copy(this.pos);
+        this.group.rotateX(-this.roll * 0.55);
+        // suspension visuals
+        this.wheelF.position.y = -this.lens[0];
+        this.wheelR.position.y = -this.lens[1];
+        const spd = this.vel.length();
+        this.wheelRot += spd / CFG.WHEEL_R * dt * (this.contacts[1] ? 1 : 0.6);
+        this.wheelF.rotation.x = this.wheelRot;
+        this.wheelR.rotation.x = this.wheelRot;
+        this.bar.rotation.y = (this._steerVis || 0) * 0.35;
+        this.riderTorso.rotation.x = 0.35 - (this.air ? 0.5 : 0) + this.pitch * 0.2;
+        this.rider.rotation.z = -this.roll * 0.4;
+    }
+
+    setSteerVis(s) { this._steerVis = s; }
+}

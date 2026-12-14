@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>DUNE FREESTYLE — Арракис</title>
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    #scene { width: 100vw; height: 100vh; display: block;
+             image-rendering: pixelated; image-rendering: crisp-edges; }
+    .hud { position: fixed; font-family: 'Courier New', monospace; color: #ffe9c8;
+           text-shadow: 2px 2px 0 #000; pointer-events: none; z-index: 5; }
+    #topleft { top: 12px; left: 16px; }
+    #speedbox { font-size: 40px; font-weight: bold; }
+    #speedbox span { font-size: 16px; }
+    #gear { font-size: 15px; color: #ffd070; height: 20px; }
+    #topright { top: 12px; right: 16px; text-align: right; font-size: 20px; }
+    #topright small { font-size: 12px; opacity: 0.8; }
+    #odo { font-size: 13px; opacity: 0.85; }
+    #bottomleft { bottom: 12px; left: 16px; font-size: 14px; line-height: 1.5; }
+    #bottomright { bottom: 12px; right: 16px; font-size: 12px; opacity: 0.75; text-align: right; }
+    #arrowbox { display: inline-block; }
+    #arrow { display: inline-block; transition: transform 0.2s; }
+    #popup { position: fixed; top: 24%; left: 0; right: 0; text-align: center;
+             font-family: 'Courier New', monospace; font-size: 34px; font-weight: bold;
+             color: #ffe9a0; text-shadow: 3px 3px 0 #000; opacity: 0; z-index: 6;
+             pointer-events: none; }
+    #popup.show { opacity: 1; animation: pop 2.2s ease-out forwards; }
+    #popup.bad { color: #ff5040; }
+    @keyframes pop { 0% { transform: scale(0.6); opacity: 0; }
+                     12% { transform: scale(1.15); opacity: 1; }
+                     80% { transform: scale(1); opacity: 1; }
+                     100% { transform: scale(1); opacity: 0; } }
+    #loading, #start { position: fixed; inset: 0; display: flex; flex-direction: column;
+                       align-items: center; justify-content: center; z-index: 10;
+                       background: #120c06; color: #e8c890; text-align: center;
+                       font-family: 'Courier New', monospace; }
+    #start { display: none; cursor: pointer; }
+    #start h1 { font-size: 42px; letter-spacing: 4px; color: #ffb850;
+                text-shadow: 4px 4px 0 #401c00; margin: 0 0 8px; }
+    #start p { margin: 4px; font-size: 16px; }
+    #start .keys { margin-top: 18px; font-size: 14px; line-height: 1.7; opacity: 0.9; }
+    #start .go { margin-top: 24px; font-size: 20px; color: #ffd070; animation: blink 1.2s infinite; }
+    @keyframes blink { 50% { opacity: 0.25; } }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div class="hud" id="topleft">
+    <div id="speedbox"><span id="speed">0</span> <span>км/ч</span></div>
+    <div id="gear"></div>
+</div>
+<div class="hud" id="topright">
+    <div id="odo">0.00 км</div>
+</div>
+<div class="hud" id="bottomleft">
+    <div>⏱ <span id="clock">09:30</span> &nbsp; 🌵 <span id="wname">ЯСНО</span></div>
+    <div>🌬 <span id="arrowbox"><span id="arrow">⬆</span></span> <span id="windv">0 км/ч</span></div>
+</div>
+<div class="hud" id="bottomright">
+    WASD / стрелки — газ и руль · Q/E — наклон (флипы)<br>
+    ПРОБЕЛ — прыжок · S в воздухе — флип вперёд · R — респавн · C — камера
+</div>
+<div id="popup"></div>
+
+<div id="loading"><h2>ГЕНЕРАЦИЯ ПУСТЫНИ...</h2><p>дюны · скалы · каньон · кратер</p></div>
+<div id="start">
+    <h1>DUNE FREESTYLE</h1>
+    <p>мотофристайл на песках Арракиса</p>
+    <div class="keys">
+        W / ↑ — газ &nbsp;·&nbsp; S / ↓ — тормоз &nbsp;·&nbsp; A D — руль<br>
+        Q / E — наклон: вилли, стоппи, бэкофлипы и фронтфлипы<br>
+        ПРОБЕЛ — подскок &nbsp;·&nbsp; R — вернуться к старту &nbsp;·&nbsp; C — камера<br>
+        В горах на севере — каньон, в центре — пояс больших дюн,<br>
+        на западе — кратер, у старта — whoops и трамплины
+    </div>
+    <div class="go">— НАЖМИ, ЧТОБЫ ЕХАТЬ —</div>
+</div>
+
+<script src="lib/three.min.js"></script>
+<script src="js/config.js"></script>
+<script src="js/noise.js"></script>
+<script src="js/terrain.js"></script>
+<script src="js/sky.js"></script>
+<script src="js/weather.js"></script>
+<script src="js/sand.js"></script>
+<script src="js/bike.js"></script>
+<script src="js/game.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
