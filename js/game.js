@@ -50,7 +50,14 @@ class Game {
             this.bike = new Bike(this.scene, this.terrain);
             // giant sandworm terraforming the dunes + its spice particles
             this.worm = new Worm(this.scene, this.terrain, this.bike.pos);
-            this.spice = new SandFX(this.scene, this.terrain, { color: 0xd9a13a, ambient: false });
+            this.terrain.worm = this.worm;          // solid body: the bike rides on it
+            // spice grains that land leave a permanent deposit on the sand
+            this.spice = new SandFX(this.scene, this.terrain, {
+                color: 0xd9a13a, ambient: false,
+                onDie: (x, y, z) => {
+                    if (x * x + y * y + z * z > 1) this.terrain.addSpiceXYZ(x, y, z, 0.05, 9);
+                },
+            });
             this._bindInput();
             this._resize();
             window.addEventListener('resize', () => this._resize());

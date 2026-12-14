@@ -1,0 +1,90 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}#dbg{position:fixed;left:0;bottom:0;color:#f44;font:11px monospace;z-index:9}</style></head><body>
+<canvas id="c"></canvas><div id="dbg"></div>
+<script>
+window._errs=[];
+const oe=console.error; console.error=function(){ window._errs.push(Array.from(arguments).join(' ')); document.getElementById('dbg').textContent=window._errs.join(' | ').slice(0,1500); oe.apply(console,arguments); };
+window.addEventListener('error', e=>{ window._errs.push('ERR '+e.message); document.getElementById('dbg').textContent=window._errs.join(' | '); });
+</script>
+<script src="file:///home/human/ai/games/dune-1/lib/three.min.js"></script>
+<script src="file:///home/human/ai/games/dune-1/js/config.js"></script>
+<script src="file:///home/human/ai/games/dune-1/js/noise.js"></script>
+<script src="file:///home/human/ai/games/dune-1/js/sky.js"></script>
+<script>
+const P = new URLSearchParams(location.search);
+const DT = +(P.get('dt') || 0.016);
+const renderer = new THREE.WebGLRenderer({canvas: document.getElementById('c'), antialias: false});
+const W = innerWidth, H = innerHeight;
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(+(P.get('fov')||70), W/H, 1, 60000);
+const sky = new Sky(scene);
+sky.time = +(P.get('h') || 21.5);
+sky.orbitPhase = +(P.get('op') || 1.2);
+sky.yearPhase = +(P.get('yp') || 0.6);
+const weather = { stormFactor: 0, hazeFactor: 0 };
+if (P.get('dbg') === 'ring') {
+  sky.ringMat.fragmentShader = 'void main(){ gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0); }';
+  sky.ringMat.needsUpdate = true;
+}
+if (P.get('dbg') === 'ringgeo') {
+  sky.rings.material = new THREE.MeshBasicMaterial({ color: 0xff00ff, side: THREE.DoubleSide, depthTest: false });
+}
+if (P.get('dbg') === 'ringoff') { sky.rings.visible = false; }
+if (P.get('only') === '1') {
+  for (const ch of scene.children) {
+    if (ch !== sky.giantGroup) ch.visible = false;
+  }
+  sky.giant.visible = false;
+  sky.moonPlane.visible = false;
+  scene.background = new THREE.Color(0x000000);
+}
+const up = new THREE.Vector3(0,1,0);
+camera.position.set(+(P.get('ox')||0), +(P.get('oy')||0), +(P.get('oz')||0));
+let frames = 0;
+function frame() {
+  sky.update(DT, weather, up);
+  sky.updateVisuals(camera);
+  camera.lookAt(sky.giantGroup.position);
+  renderer.render(scene, camera);
+  frames++;
+  if (frames < 3) requestAnimationFrame(frame);
+  else {
+    const v = new THREE.Vector3();
+    let minx=9,maxx=-9,miny=9,maxy=-9, visible=0;
+    const pos = sky.rings.geometry.attributes.position;
+    for (let i=0;i<pos.count;i++) {
+      v.fromBufferAttribute(pos,i); sky.rings.localToWorld(v); v.project(camera);
+      minx=Math.min(minx,v.x); maxx=Math.max(maxx,v.x); miny=Math.min(miny,v.y); maxy=Math.max(maxy,v.y);
+      if (Math.abs(v.x)<=1 && Math.abs(v.y)<=1 && v.z<1) visible++;
+    }
+    const cpos = camera.position.clone(), gpos = sky.giantGroup.position.clone();
+    document.getElementById('dbg').textContent = 'ndc x '+minx.toFixed(2)+'..'+maxx.toFixed(2)+' y '+miny.toFixed(2)+'..'+maxy.toFixed(2)+' vis='+visible+'/'+pos.count
+      + ' cam='+cpos.toArray().map(x=>x.toFixed(0)) + ' grp='+gpos.toArray().map(x=>x.toFixed(0))
+      + ' ringR='+sky.ringMat.uniforms.uPlanetR.value + ' errs='+window._errs.length;
+    const g = sky.giantGroup.position.clone();
+    const gproj = g.clone().project(camera);
+    const wd = new THREE.Vector3(); camera.getWorldDirection(wd);
+    document.getElementById('dbg').textContent += ' | grpProj ' + gproj.x.toFixed(2) + ',' + gproj.y.toFixed(2) + ',' + gproj.z.toFixed(2)
+      + ' camQ ' + camera.quaternion.toArray().map(x=>x.toFixed(2)) + ' fwd ' + wd.toArray().map(x=>x.toFixed(2))
+      + ' viewDirExpected ' + g.clone().normalize().toArray().map(x=>x.toFixed(2));
+    document.title = 'DONE errs=' + window._errs.length;
+    if (P.get('only') === '1') {
+      const gl = renderer.getContext();
+      const px = new Uint8Array(4);
+      const tests = [[550,400],[550,200],[100,400],[900,400],[550,600]];
+      let info = '';
+      for (const [x,y] of tests) {
+        gl.readPixels(x, 800-y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        info += ' ('+x+','+y+')='+Array.from(px).join(',');
+      }
+      document.getElementById('dbg').textContent += ' | ' + info + ' calls=' + renderer.info.render.calls + ' tris='+renderer.info.render.triangles;
+    }
+  }
+}
+if (frames === 0) {
+  sky.update(0.001, weather, up);
+  sky.updateVisuals(camera);
+  camera.lookAt(sky.giantGroup.position);
+}
+frame();
+</script></body></html>

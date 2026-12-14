@@ -9,6 +9,7 @@ class Planet {
         this.CCELLS = 32;                 // cells per chunk side
         this.heights = [];                // per-face radial offsets
         this.delta = [];                  // per-face deformable sand
+        this.spiceF = null;               // per-face spice deposits (0..1)
         this.chunks = new Map();
         this.frame = 0;
         // face axes: [axis, uAxis, vAxis]
@@ -137,10 +138,98 @@ class Planet {
         const D = this.delta[f];
         const d00 = D[k], d10 = D[k + 1], d01 = D[k + NN], d11 = D[k + NN + 1];
         const dd = (d00 * (1 - tx) + d10 * tx) * (1 - ty) + (d01 * (1 - tx) + d11 * tx) * ty;
-        return this.R + h + dd;
+        let rOut = this.R + h + dd;
+        // the sandworm body is SOLID: its tube is added to the ground field, so
+        // the wheels roll on it (and the stance normal follows its surface)
+        // NOTE: the worm itself must query the bare sand via baseRadiusAt(),
+        // otherwise it would climb on its own body every frame.
+        const w = this._withWorm === false ? null : this.worm;
+        if (w && w._segRad && w.visibleBody && dir.dot(w._center) > w._cosRange) {
+            const R = this.R;
+            for (let k = 0; k < w.segCount; k++) {
+                const tr = w.trail[k];
+                const rk = w._segRadii[k];
+                const c = Math.min(1, Math.max(-1, dir.x * tr.d.x + dir.y * tr.d.y + dir.z * tr.d.z));
+                if (c < 0.99) {
+                    const lat = Math.acos(c) * R;
+                    if (lat < rk) {
+                        const top = w._segRad[k] + Math.sqrt(rk * rk - lat * lat);
+                        if (top > rOut) rOut = top;
+                    }
+                } else {
+                    const top = w._segRad[k] + rk;
+                    if (top > rOut) rOut = top;
+                }
+            }
+        }
+        return rOut;
+    }
+
+    // ---- spice deposits --------------------------------------------------
+    // Spice blown out by the worm lands and STAYS on the sand: it is stored in
+    // a per-face scalar field that tints the terrain mesh (and survives the
+    // chunk rebuilds).
+    _ensureSpice() {
+        if (!this.spiceF) {
+            this.spiceF = [];
+            for (let f = 0; f < 6; f++) this.spiceF.push(new Float32Array(this.N * this.N));
+        }
+    }
+    spiceAt(dir) {
+        if (!this.spiceF) return 0;
+        const f = this._faceOf(dir);
+        const [fu, fv] = this._faceUV(dir, f);
+        const N = this.N;
+        const gx = Math.min(N - 1, Math.max(0, Math.round((fu * 0.5 + 0.5) * (N - 1))));
+        const gy = Math.min(N - 1, Math.max(0, Math.round((fv * 0.5 + 0.5) * (N - 1))));
+        return this.spiceF[f][gy * N + gx];
+    }
+    addSpice(centerDir, radiusM, amount) {
+        this._ensureSpice();
+        const f = this._faceOf(centerDir);
+        const [fu, fv] = this._faceUV(centerDir, f);
+        const N = this.N, S = this.spiceF[f];
+        const cellArc = (this.R * Math.PI / 2) / (N - 1);
+        const cx = (fu * 0.5 + 0.5) * (N - 1), cy = (fv * 0.5 + 0.5) * (N - 1);
+        const cells = Math.ceil(radiusM / cellArc) + 1;
+        const i0 = Math.max(0, Math.floor(cx - cells)), i1 = Math.min(N - 1, Math.ceil(cx + cells));
+        const j0 = Math.max(0, Math.floor(cy - cells)), j1 = Math.min(N - 1, Math.ceil(cy + cells));
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++) {
+                const dc = this._cellDir(f, i, j, this._tc);
+                const ang = Math.acos(THREE.MathUtils.clamp(dc.dot(centerDir), -1, 1)) * this.R;
+                if (ang > radiusM) continue;
+                const w = 1 - (ang / radiusM) * (ang / radiusM);
+                const k = j * N + i;
+                S[k] = Math.min(1, S[k] + amount * w);
+            }
+        }
+        const NC = this.N / this.CCELLS;
+        const ca = Math.max(0, Math.floor(i0 / this.CCELLS)), cb = Math.min(NC - 1, Math.floor(i1 / this.CCELLS));
+        const da = Math.max(0, Math.floor(j0 / this.CCELLS)), db = Math.min(NC - 1, Math.floor(j1 / this.CCELLS));
+        for (let cj = da; cj <= db; cj++) {
+            for (let ci = ca; ci <= cb; ci++) {
+                const ch = this.chunks.get(this._chunkKey(f, ci, cj));
+                if (ch) ch.dirty = true;
+            }
+        }
+    }
+    addSpiceXYZ(x, y, z, amount, radiusM) {
+        const d = this._tv.set(x, y, z);
+        if (d.lengthSq() < 1e-6) return;
+        this.addSpice(this._cs || (this._cs = new THREE.Vector3()), d.normalize(), radiusM, amount);
     }
 
     radiusAtXYZ(x, y, z) { return this._rawRadius(this._tv.set(x, y, z).normalize()); }
+    // bare sand height, ignoring the worm's own solid body
+    baseRadiusAt(dir) {
+        const w = this.worm;
+        this._withWorm = false;
+        const r = this._rawRadius(dir);
+        this._withWorm = undefined;
+        void w;
+        return r;
+    }
 
     _rawRadiusDir(px, py, pz) {
         const ax = Math.abs(px), ay = Math.abs(py), az = Math.abs(pz);
@@ -721,6 +810,16 @@ class Planet {
                 const shade = Math.min(1.1, Math.max(0.42, 0.74 + hR * 0.0022))
                     * jit * (0.88 + tint * 0.24) * (1 - trough);
                 let cr = (0.93 - rocky * 0.35) * shade, cg = (0.74 - rocky * 0.24) * shade, cb = 0.47 * shade;
+                // spice deposits: saturated orange-red crust on the sand
+                if (this.spiceF) {
+                    const sp = this.spiceAt(this._spDir ? this._spDir.set(dsX, dsY, dsZ) : (this._spDir = new THREE.Vector3()).set(dsX, dsY, dsZ));
+                    if (sp > 0.02) {
+                        const spk = Math.min(1, sp);
+                        cr = cr * (1 - spk) + 0.92 * spk;
+                        cg = cg * (1 - spk) + 0.42 * spk;
+                        cb = cb * (1 - spk) + 0.12 * spk;
+                    }
+                }
                 if (dsX * saltX + dsY * saltY + dsZ * saltZ > saltCos) {
                     cr = 0.95 * shade; cg = 0.92 * shade; cb = 0.85 * shade;
                 } else if (dsX * bdX + dsY * bdY + dsZ * bdZ > 0.955) {

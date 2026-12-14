@@ -7,6 +7,7 @@ class SandFX {
         opts = opts || {};
         this.terrain = terrain;
         this.ambient = opts.ambient !== false;   // spawn wind-blown dust
+        this.onDie = opts.onDie || null;         // callback (x,y,z) when a grain lands
         this.MAX = 4200;
         this.pos = new Float32Array(this.MAX * 3);
         this.vel = new Float32Array(this.MAX * 3);
@@ -166,7 +167,10 @@ class SandFX {
         for (let i = 0; i < this.MAX; i++) {
             if (L[i] <= 0) continue;
             L[i] -= dt;
-            if (L[i] <= 0) { p[i * 3 + 1] = -9999; S[i] = 0; continue; }
+            if (L[i] <= 0) {
+                if (this.onDie) this.onDie(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+                p[i * 3 + 1] = -9999; S[i] = 0; continue;
+            }
             const i3 = i * 3;
             const il = 1 / (Math.hypot(p[i3], p[i3 + 1], p[i3 + 2]) || 1);
             const ux = p[i3] * il, uy = p[i3 + 1] * il, uz = p[i3 + 2] * il;
@@ -182,6 +186,7 @@ class SandFX {
             v[i3 + 2] += (wind.z - uz * wd) * k;
             p[i3] += v[i3] * dt; p[i3 + 1] += v[i3 + 1] * dt; p[i3 + 2] += v[i3 + 2] * dt;
             if (1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]) < -0.6) {
+                if (this.onDie) this.onDie(p[i3], p[i3 + 1], p[i3 + 2]);
                 L[i] = 0; p[i3 + 1] = -9999; S[i] = 0;
             }
         }
