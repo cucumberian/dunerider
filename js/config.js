@@ -15,9 +15,9 @@ const CFG = {
     WHEELBASE: 2.2,
     WHEEL_R: 0.5,
     SUS_REST: 0.6,
-    SUS_MAX: 1.05,
-    SUS_K: 12000,
-    SUS_C: 1800,
+    SUS_MAX: 1.0,
+    SUS_K: 7200,         // softer springs (was 12000: the bike pogo-sticked)
+    SUS_C: 1250,         // damping ratio ~0.6: absorbs without launching
     ENGINE_ACC: 20.0,
     BRAKE_ACC: 18.0,
     TOP_SPEED: 83,       // engine cutoff, m/s (~300 km/h — the bike is meant to be fast)

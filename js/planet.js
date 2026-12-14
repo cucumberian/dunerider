@@ -182,6 +182,12 @@ class Planet {
         const N = this.noise, p = dir;
         let h = N.fbm3(p.x * 2.2, p.y * 2.2, p.z * 2.2, 3) * 24
               + (N.fbm3(p.x * 7, p.y * 7, p.z * 7, 2) - 0.5) * 6;
+        // mid-scale relief EVERYWHERE: rolling sand sheets, hardpan swells and
+        // rubble. Without this the space between the dune belts is a flat plate
+        // and the dunes look pasted onto it.
+        h += (N.fbm3(p.x * 26 + 7, p.y * 26 - 4, p.z * 26 + 2, 2) - 0.5) * 15;
+        h += (N.n3(p.x * 72 - 3, p.y * 72 + 8, p.z * 72) - 0.5) * 6.0;
+        h += (N.n3(p.x * 190 + 6, p.y * 190, p.z * 190 - 5) - 0.5) * 1.4;
         // desert ripple texture: two scales of waviness
         h += (N.fbm3(p.x * 16 + 3, p.y * 16, p.z * 16 - 5, 2) - 0.5) * 2.4;
         h += (N.fbm3(p.x * 48, p.y * 48 + 7, p.z * 48, 2) - 0.5) * 0.7;
@@ -205,28 +211,36 @@ class Planet {
         const belt = Math.min(1, belt1 + belt2 * 0.8);
         if (belt > 0.02 && this.duneWind) {
             const Rr = this.R;
-            const u = p.dot(this.duneWind) * Rr;
-            const v = (p.x * this.duneSide.x + p.y * this.duneSide.y + p.z * this.duneSide.z) * Rr;
-            // crest spacing 90..260 m, height 7..37 m, both varying slowly
+            // Crest lines are never straight: warp both coordinates with low
+            // frequency noise so the ridges curve and meander.
+            const wx = N.n3(p.x * 2.7 + 1, p.y * 2.7, p.z * 2.7 - 5) - 0.5;
+            const wy = N.n3(p.x * 4.3 - 2, p.y * 4.3 + 4, p.z * 4.3) - 0.5;
+            const u = p.dot(this.duneWind) * Rr + wx * 175;
+            const v = (p.x * this.duneSide.x + p.y * this.duneSide.y + p.z * this.duneSide.z) * Rr + wy * 190;
             const shape = N.fbm3(p.x * 2.2 + 4, p.y * 2.2 + 3, p.z * 2.2 - 2, 2);
-            // crest spacing 55..150 m and height 9..34 m: at that ratio the
-            // windward side is ~15-25 deg and the lee face ~35-45 deg, which is
-            // what actually reads as a dune from bike level
-            const wl = 42 + shape * 58;      // 42..100 m crest spacing
-            const amp = (12 + (1 - shape) * 26) * belt;  // 12..38 m tall
-            const warp = (N.n3(p.x * 3.4 + 1, p.y * 3.4, p.z * 3.4 - 6) - 0.5) * 240;
-            const ph = (u + warp + v * 0.16) / wl;
-            const fr = ph - Math.floor(ph);
-            const prof = fr < 0.72
-                ? Math.pow(fr / 0.72, 1.5)                 // windward: long, gentle
-                : Math.pow(1 - (fr - 0.72) / 0.28, 0.8);   // lee: sharp, steep
+            const wl = 46 + shape * 80;                 // crest spacing 46..126 m
+            const phase = u / wl;
+            const band = Math.floor(phase);
+            const fr = phase - band;
+            // EVERY dune gets its own height (hash per band, varied along the
+            // ridge) — identical repeating waves are what made the field look
+            // synthetic. Some bands are barely there (interdune sand).
+            const bandH = N._hash(band * 13 + 7, Math.floor(v / 150));
+            const amp = belt * (9 + 30 * (1 - shape)) * (0.35 + 1.05 * bandH * bandH);
+            // asymmetric section: long windward, sharp crest, steep lee face
+            const pw = 0.62 + 0.18 * (N.n3(p.x * 5.1 + 1, p.y * 5.1 + 2, p.z * 5.1 - 3) - 0.5) * 2;
+            const prof = fr < pw
+                ? Math.pow(fr / pw, 1.45)
+                : Math.pow(1 - (fr - pw) / (1 - pw), 0.8);
             h += amp * prof;
-            // a second, finer train at a slight angle: dune fields are never a
-            // single set of parallel ridges
-            const ph2 = (u * 0.62 - v * 0.42 + warp * 0.6) / 34;
+            // superimposed smaller dunes riding on the backs of the big ones
+            const ph2 = (u * 0.58 - v * 0.44 + wx * 220) / 29;
             const fr2 = ph2 - Math.floor(ph2);
-            h += belt * 0.9 * (fr2 < 0.7 ? fr2 / 0.7 : 1 - (fr2 - 0.7) / 0.3);
-            // ---- barchans on a hash grid: O(3x3) per cell, no long lists -----
+            h += belt * 1.1 * (fr2 < 0.68 ? fr2 / 0.68 : 1 - (fr2 - 0.68) / 0.32);
+            // sand hummocks / sheets the mesh can carry
+            h += belt * (N.n3(p.x * 58 + 5, p.y * 58, p.z * 58 - 3) - 0.5) * 2.6;
+            h += belt * (N.n3(p.x * 150 - 2, p.y * 150, p.z * 150 + 9) - 0.5) * 1.0;
+            // ---- barchans on a hash grid: O(3x3) per cell --------------------
             const G = 300;
             const iu0 = Math.floor(u / G), iv0 = Math.floor(v / G);
             const nz = this.noise;
@@ -234,9 +248,9 @@ class Planet {
                 const cu = iu0 + a;
                 for (let b = -1; b <= 1; b++) {
                     const cv = iv0 + b;
-                    if (nz._hash(cu * 7 + 1000, cv * 13 + 17) > 0.66) continue;
-                    const S = 42 + 80 * nz._hash(cu * 3 + 5, cv * 5 + 900);
-                    const A = (7 + 24 * nz._hash(cu * 11 + 3, cv * 2 + 71)) * belt;
+                    if (nz._hash(cu * 7 + 1000, cv * 13 + 17) > 0.5) continue;
+                    const S = 45 + 85 * nz._hash(cu * 3 + 5, cv * 5 + 900);
+                    const A = (9 + 26 * nz._hash(cu * 11 + 3, cv * 2 + 71)) * belt;
                     const du = u - (cu + 0.2 + 0.6 * nz._hash(cu * 17 + 1, cv * 19 + 4)) * G;
                     const dv = v - (cv + 0.2 + 0.6 * nz._hash(cu * 23 + 6, cv * 29 + 8)) * G;
                     if (Math.abs(du) > 3.0 * S || Math.abs(dv) > 2.4 * S) continue;
@@ -247,13 +261,7 @@ class Planet {
                                              - Math.pow((du - 0.35 * S) / (1.1 * S), 2));
                 }
             }
-            // irregular sand hummocks and waves the MESH can carry: 45 m hills
-            // and 17 m swells, so the field is not a corduroy of identical dunes
-            h += belt * (N.n3(p.x * 58 + 5, p.y * 58, p.z * 58 - 3) - 0.5) * 2.4;
-            h += belt * (N.n3(p.x * 150 - 2, p.y * 150, p.z * 150 + 9) - 0.5) * 0.9;
         }
-        // fine bumps everywhere (12 m), even outside the dune seas
-        h += (N.fbm3(p.x * 210, p.y * 210 + 11, p.z * 210, 1) - 0.5) * 0.5;
         // ---- rock outcrops / cliffs ---------------------------------------
         // Sparse, sharp rock bodies that break through the sand: sandstone
         // towers, dykes and small mesas 20-90 m tall. Built from thresholded
@@ -359,7 +367,7 @@ class Planet {
                 const f = this._faceOf(dir);
                 const [fu, fv] = this._faceUV(dir, f);
                 const cx = (fu * 0.5 + 0.5) * (this.N - 1), cy = (fv * 0.5 + 0.5) * (this.N - 1);
-                const rad = size * 1.3 / (this.R * (Math.PI / 2) / this.N) * 0.5;
+                const rad = size * 1.6 / (this.R * (Math.PI / 2) / this.N) * 0.5;
                 const H = this.heights[f];
                 const i0 = Math.max(0, Math.floor(cx - rad)), i1 = Math.min(this.N - 1, Math.ceil(cx + rad));
                 const j0 = Math.max(0, Math.floor(cy - rad)), j1 = Math.min(this.N - 1, Math.ceil(cy + rad));
@@ -403,7 +411,10 @@ class Planet {
             const p = g.attributes.position, n = g.attributes.normal;
             const up = this._tv.copy(s.dir);
             const t1 = this._t1.set(0, 1, 0).cross(up).normalize();
-            m4.makeBasis(t1, up, this._t2.copy(up).cross(t1).normalize());
+            // right-handed basis (determinant +1): with (up x t1) the matrix was
+            // a mirror, which flipped the triangle winding and every rock was
+            // drawn inside-out
+            m4.makeBasis(t1, up, this._t2.copy(t1).cross(up).normalize());
             m4.setPosition(t1.clone().multiplyScalar(0).addScaledVector(up, s.r + s.size * 0.1));
             nm3.getNormalMatrix(m4);
             // stone colour: darker basalt for the pebbles, dusty sandstone for

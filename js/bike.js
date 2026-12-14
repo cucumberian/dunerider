@@ -52,6 +52,9 @@ class Bike {
         this.wheelGy = [0, 0];
         this._frontContact = new THREE.Vector3(); this._rearContact = new THREE.Vector3();
         this._sn = new THREE.Vector3();   // surface normal at the contact patch
+        this.springVec = new THREE.Vector3();  // suspension force in world space
+        this._nG = new THREE.Vector3();        // ground normal under the chassis
+        this._cg = this._cg || new THREE.Vector3();
         this._gndSm = 0;              // smoothed ground under the bike center
         this._tmp = { n: new THREE.Vector3(), n0: new THREE.Vector3(), rad: new THREE.Vector3(), w: new THREE.Vector3(), right: new THREE.Vector3(), fwd: new THREE.Vector3(),
                       fwdP: new THREE.Vector3(), off: new THREE.Vector3(), w: new THREE.Vector3(),
@@ -217,6 +220,7 @@ class Bike {
         // suspension raycasts
         this.prevLens[0] = this.lens[0]; this.prevLens[1] = this.lens[1];
         this.springF = 0;
+        this.springVec.set(0, 0, 0);
         let contacts = 0;
         for (let i = 0; i < 2; i++) {
             const sgn = i === 0 ? 1 : -1;   // 0=front, 1=rear
@@ -259,8 +263,12 @@ class Bike {
                 contacts++;
                 const cv = (this.prevLens[i] - len) / h;
                 let f = CFG.SUS_K * comp + CFG.SUS_C * cv;
-                f = THREE.MathUtils.clamp(f, 0, 3800);
+                // cap at ~3.5x the static load: a huge impulse is what made the
+                // bike rocket off bumps
+                f = THREE.MathUtils.clamp(f, 0, 3200);
                 this.springF += f;
+                // the force acts along THIS wheel's surface normal
+                this.springVec.addScaledVector(gn, f);
                 // Pitch torque from the suspension: an upward force at the front
                 // axle lifts the nose, at the rear it drops it. Kept small — the
                 // grounded pitch target is the surface slope (see below); this
@@ -514,8 +522,10 @@ class Bike {
         const wsTarget = input.lean;
         this.weightShift += (wsTarget - this.weightShift) * Math.min(1, 7 * h);
 
-        // normal force from suspension
-        this.vel.addScaledVector(this.up, (this.springF / CFG.MASS) * h);
+        // suspension force, applied along the contact normals: pushing along
+        // the chassis up-axis meant that against a steep wall the suspension
+        // shoved the bike away from it instead of holding it on the surface
+        this.vel.addScaledVector(this.springVec, h / CFG.MASS);
 
         // integrate
         this.pos.addScaledVector(this.vel, h);
@@ -532,11 +542,32 @@ class Bike {
         const floorR = Math.max(this._gndSm + 0.22, gRaw + 0.16);
         if (alt < floorR) {
             this.pos.multiplyScalar(floorR / alt);
-            const vr = this.vel.dot(this.up);
-            if (vr < 0) this.vel.addScaledVector(this.up, -vr * 1.12);
-            // sand absorbs: bounce energy capped (no trampoline launches)
-            const vr2 = this.vel.dot(this.up);
-            if (vr2 > 9) this.vel.addScaledVector(this.up, -(vr2 - 9));
+            // Resolve the impact against the REAL surface normal, not the
+            // chassis up-axis: on a steep or vertical face the old code
+            // reflected the (horizontal) inward velocity and the bike bounced
+            // off a wall it should have slid down.
+            const nG = T.nW;
+            terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, nG);
+            const vn = this.vel.dot(nG);          // < 0 = moving into the surface
+            if (vn < 0) {
+                // inelastic: keep the tangential part (slide along the face)
+                this.vel.addScaledVector(nG, -vn);
+                // only a hard, square-on landing gets a little rebound, and the
+                // sand eats most of it
+                if (vn < -5) this.vel.addScaledVector(nG, -vn * 0.10);
+                // sand friction on the contact: steep faces slide, flat
+                // landings scrub the tangential speed
+                const vn2 = this.vel.dot(nG);
+                const tx = this.vel.x - nG.x * vn2, ty = this.vel.y - nG.y * vn2,
+                      tz = this.vel.z - nG.z * vn2;
+                const tl = Math.hypot(tx, ty, tz);
+                if (tl > 0.01) {
+                    const scrub = Math.min(1, 1.6 * h);
+                    this.vel.x -= tx * scrub;
+                    this.vel.y -= ty * scrub;
+                    this.vel.z -= tz * scrub;
+                }
+            }
         }
 
         // sink factor for drag / spray

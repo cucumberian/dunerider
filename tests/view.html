@@ -107,7 +107,12 @@ window.addEventListener('load', () => {
           const sp = g.sky.spinAxis;
           duneDir = T.barchans.slice().sort((a, b) => Math.abs(a.p.dot(sp)) - Math.abs(b.p.dot(sp)))[0].p;
         }
-        const base = { dunes: duneDir,
+        const beltPt = (() => {
+          const a = T.axisDunes1;
+          const tt = new THREE.Vector3(1, 0, 0).cross(a).normalize();
+          return a.clone().multiplyScalar(0.45).addScaledVector(tt, 0.893).normalize();
+        })();
+        const base = { dunes: duneDir, belt: beltPt,
                        dunes2: T.axisDunes2, mount: T.axisMount,
                        salt: T.dirSalt, badland: T.dirBadland, bowl: T.dirBowl }[at] || T.spawnDir;
         let dir = base.clone();

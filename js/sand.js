@@ -28,7 +28,11 @@ class SandFX {
                     vec4 mv = modelViewMatrix * vec4(position, 1.0);
                     gl_Position = projectionMatrix * mv;
                     float d = max(-mv.z, 1.0);
-                    gl_PointSize = clamp(aSize * uScale / d, 1.0, 72.0);
+                    // PIXELS, not blobs — and each pixel gets SMALLER the
+                    // farther it is: 3 px up close, 1 px out at the horizon.
+                    float nearF = 1.0 - smoothstep(25.0, 300.0, d);
+                    float kw = 0.55 + 0.45 * clamp(aSize / 4.0, 0.0, 1.0);
+                    gl_PointSize = clamp(1.0 + 2.4 * nearF * kw, 1.0, 3.4);
                     vFade = 1.0 - smoothstep(90.0, 340.0, d);
                 }`,
             fragmentShader: `
@@ -36,8 +40,7 @@ class SandFX {
                 uniform float uOpacity;
                 varying float vFade;
                 void main() {
-                    vec2 c = gl_PointCoord - 0.5;
-                    if (dot(c, c) > 0.25) discard;
+                    // square pixels (no round mask) — same look as the stars
                     gl_FragColor = vec4(uColor, uOpacity * vFade);
                 }`,
             transparent: true,
@@ -108,7 +111,7 @@ class SandFX {
         const R = this.terrain.R;
         const angMax = far / R;
         this.dustTimer -= dt;
-        const rate = 0.03 + storm * 0.05;
+        const rate = 0.022 + storm * 0.04;
         if (this.dustTimer <= 0) {
             this.dustTimer = rate;
             const n = 22 + Math.floor(storm * 120);

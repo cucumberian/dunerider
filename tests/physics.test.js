@@ -53,7 +53,10 @@ step(w, IN({ throttle: 1 }), 10);
 // the bike is deliberately a fast freeride machine (~300 km/h top end)
 ok('accel sane', w.bike.speedKmh > 90 && w.bike.speedKmh < 320,
    'v=' + w.bike.speedKmh.toFixed(0));
-ok('ride altitude stable', alt(w) > 0.4 && alt(w) < 2.2, 'alt=' + alt(w).toFixed(2));
+// on a dune field the bike is allowed to be airborne (that is the point);
+// what must never happen is sinking into the sand
+ok('ride altitude stable', alt(w) > 0.4 && (alt(w) < 2.5 || w.bike.air),
+   'alt=' + alt(w).toFixed(2) + (w.bike.air ? ' (air)' : ''));
 
 // 3 braking (on the flat spawn pan)
 w.bike.place(w.planet.spawnDir, new THREE.Vector3(1, 0, 0).cross(w.planet.spawnDir).normalize());
