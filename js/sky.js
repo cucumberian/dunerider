@@ -624,7 +624,8 @@ class Sky {
         // Jupiter's own axis is tilted against the ring / satellite plane: the
         // bands spin around a tilted axis while the rings and moons stay in the
         // orbital plane. Without this the whole system looked like a flat disc.
-        this.giantSpin = (this.giantSpin || 0) + dt * 0.05;
+        // slow, stately rotation (was 0.05 rad/s — the bands raced across the sky)
+        this.giantSpin = (this.giantSpin || 0) + dt * 0.03;
         const spinQ = this._giantSpinQ || (this._giantSpinQ = new THREE.Quaternion());
         spinQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.giantSpin);
         // the giant's axis is the ring-plane normal, so its bands and storms
@@ -699,7 +700,9 @@ class Sky {
         // animated giant weather: just uniform writes per frame
         this._giantTime = (this._giantTime || 0) + dt;
         const gu = this.giantMat.uniforms;
-        gu.uTime.value = this._giantTime;
+        // weather animation runs a little slower than real time too, so the
+        // zonal jets and storm spirals drift instead of racing
+        gu.uTime.value = this._giantTime * 0.6;
         gu.uSunDir.value.copy(this.helioDir);
         gu.uSunCol.value.setRGB(1.0, 0.90, 0.74).multiplyScalar(0.62 + 0.38 * day);
         gu.uAmb.value.setRGB(0.10, 0.11, 0.15).multiplyScalar(0.55 + 0.45 * day);
