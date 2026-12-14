@@ -9,10 +9,10 @@ const CFG = {
     // physics
     G: 6.4,              // reduced gravity of Arrakis
     MASS: 140,
-    WHEELBASE: 1.5,
-    WHEEL_R: 0.35,
-    SUS_REST: 0.45,
-    SUS_MAX: 0.75,
+    WHEELBASE: 2.2,
+    WHEEL_R: 0.5,
+    SUS_REST: 0.6,
+    SUS_MAX: 1.05,
     SUS_K: 12000,
     SUS_C: 1600,
     ENGINE_ACC: 13.0,
@@ -23,8 +23,8 @@ const CFG = {
     SAND_DRAG: 2.4,      // extra resistance from sinking into sand
 
     // sand simulation
-    CARVE_DEPTH: 0.22,
-    CARVE_R: 0.7,
+    CARVE_DEPTH: 0.3,
+    CARVE_R: 0.85,
     RELAX_RATE: 0.012,   // how fast tracks refill with sand per second
     WIND_TRANSPORT: 0.55,// aeolian sand transport strength
 

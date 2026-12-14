@@ -29,7 +29,10 @@ class Bike {
         this.crashed = false; this.crashTimer = 0;
         this.events = [];
         this.speedKmh = 0;
-        this._tmp = { n: new THREE.Vector3(), right: new THREE.Vector3(), fwd: new THREE.Vector3(),
+        this.groundSm = [0, 0];       // stair-smoothed ground under each wheel
+        this.wheelGy = [0, 0];
+        this._gndSm = 0;              // smoothed ground under the bike center
+        this._tmp = { n: new THREE.Vector3(), n0: new THREE.Vector3(), right: new THREE.Vector3(), fwd: new THREE.Vector3(),
                       fwdP: new THREE.Vector3(), off: new THREE.Vector3(), w: new THREE.Vector3(),
                       velH: new THREE.Vector3(), side: new THREE.Vector3() };
         this._buildMesh(scene);
@@ -49,40 +52,40 @@ class Bike {
             g.add(m); return m;
         };
         // frame: forward is +z
-        this.frame = box(0.28, 0.3, 1.5, bodyMat, 0, 0.1, 0);
-        box(0.4, 0.32, 0.55, bodyMat, 0, 0.32, 0.15);          // tank
-        box(0.36, 0.14, 0.6, darkMat, 0, 0.38, -0.35);         // seat
-        box(0.1, 0.5, 0.1, darkMat, 0, 0.45, 0.62, 0.35);      // front fork
-        this.bar = box(0.62, 0.08, 0.08, darkMat, 0, 0.72, 0.58);
-        box(0.09, 0.42, 0.09, darkMat, 0, 0.42, -0.62, -0.3);  // rear shock
+        this.frame = box(0.34, 0.36, CFG.WHEELBASE * 0.92, bodyMat, 0, 0.12, 0);
+        box(0.5, 0.4, 0.62, bodyMat, 0, 0.4, 0.2);             // tank
+        box(0.44, 0.18, 0.75, darkMat, 0, 0.48, -0.5);         // seat
+        box(0.12, 0.62, 0.12, darkMat, 0, 0.55, CFG.WHEELBASE / 2 - 0.15, 0.35);  // fork
+        this.bar = box(0.74, 0.1, 0.1, darkMat, 0, 0.88, CFG.WHEELBASE / 2 - 0.2);
+        box(0.11, 0.52, 0.11, darkMat, 0, 0.5, -CFG.WHEELBASE / 2 + 0.15, -0.3);  // shock
         // wheels
         const wg = new THREE.CylinderGeometry(CFG.WHEEL_R, CFG.WHEEL_R, 0.22, 10);
         this.wheelF = new THREE.Mesh(wg, tireMat);
         this.wheelF.rotation.z = Math.PI / 2;
-        this.wheelF.position.set(0, -CFG.SUS_REST, 0.75);
+        this.wheelF.position.set(0, -CFG.SUS_REST, CFG.WHEELBASE / 2);
         g.add(this.wheelF);
         this.wheelR = new THREE.Mesh(new THREE.CylinderGeometry(CFG.WHEEL_R * 1.08, CFG.WHEEL_R * 1.08, 0.26, 10), tireMat);
         this.wheelR.rotation.z = Math.PI / 2;
-        this.wheelR.position.set(0, -CFG.SUS_REST, -0.75);
+        this.wheelR.position.set(0, -CFG.SUS_REST, -CFG.WHEELBASE / 2);
         g.add(this.wheelR);
         // rider
         this.rider = new THREE.Group();
         const torso = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.52, 0.24), suitMat);
-        torso.position.set(0, 0.75, -0.1); torso.rotation.x = 0.35;
+        torso.position.set(0, 0.88, -0.15); torso.rotation.x = 0.35;
         const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 6, 5), skinMat);
-        head.position.set(0, 1.12, 0.08);
+        head.position.set(0, 1.3, 0.05);
         const armL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.5, 0.09), suitMat);
-        armL.position.set(-0.2, 0.72, 0.3); armL.rotation.x = 0.9;
-        const armR = armL.clone(); armR.position.x = 0.2;
+        armL.position.set(-0.24, 0.82, 0.42); armL.rotation.x = 0.9;
+        const armR = armL.clone(); armR.position.x = 0.24;
         const legL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.45, 0.14), suitMat);
-        legL.position.set(-0.18, 0.38, -0.25); legL.rotation.x = -0.7;
-        const legR = legL.clone(); legR.position.x = 0.18;
+        legL.position.set(-0.22, 0.45, -0.35); legL.rotation.x = -0.7;
+        const legR = legL.clone(); legR.position.x = 0.22;
         this.rider.add(torso, head, armL, armR, legL, legR);
         this.riderTorso = torso;
         g.add(this.rider);
         // headlight (night)
         this.light = new THREE.SpotLight(0xffeecc, 0, 60, 0.5, 0.5, 1.2);
-        this.light.position.set(0, 0.6, 0.7);
+        this.light.position.set(0, 0.75, 0.9);
         g.add(this.light);
         this.lightTarget = new THREE.Object3D();
         this.lightTarget.position.set(0, 0, 25);
@@ -90,6 +93,29 @@ class Bike {
         this.light.target = this.lightTarget;
         scene.add(g);
         this.wheelRot = 0;
+        this.place(0, 300, Math.PI);
+    }
+
+    // put the bike on the ground at a spot (spawn / respawn)
+    place(x, z, yaw) {
+        this.pos.set(x, this.terrain.height(x, z) + CFG.WHEEL_R + CFG.SUS_REST, z);
+        this.vel.set(0, 0, 0);
+        this.yaw = yaw; this.pitch = 0; this.roll = 0;
+        this.pitchRate = 0; this.yawRate = 0;
+        this.up.set(0, 1, 0);
+        this.crashed = false; this.crashTimer = 0;
+        this.air = false; this.airTime = 0; this.rotAcc = 0;
+        this.wheelieTime = 0; this.stoppieTime = 0; this.wheelieAwarded = false;
+        this.groundTime = 0.18;
+        for (let i = 0; i < 2; i++) {
+            const s = i === 0 ? 1 : -1;
+            this.groundSm[i] = this.terrain.height(x + Math.sin(yaw) * CFG.WHEELBASE / 2 * s,
+                                                  z + Math.cos(yaw) * CFG.WHEELBASE / 2 * s);
+            this.wheelGy[i] = this.groundSm[i];
+        }
+        this._gndSm = this.terrain.height(x, z);
+        this.lens[0] = this.lens[1] = CFG.SUS_REST;
+        this.prevLens[0] = this.prevLens[1] = CFG.SUS_REST;
     }
 
     setHeadlight(on) { this.light.intensity = on ? 2.2 : 0; }
@@ -107,6 +133,11 @@ class Bike {
         const fwdP = T.fwdP.copy(fwd).multiplyScalar(Math.cos(this.pitch))
             .addScaledVector(this.up, Math.sin(this.pitch));
 
+        // slope authority: how well this terrain can be climbed (freeride:
+        // everything is rideable, steep rock just slows you down)
+        terrain.normal(this.pos.x, this.pos.z, T.n0);
+        const slopeAuth = THREE.MathUtils.clamp(T.n0.y * 1.7, 0.18, 1);
+
         // suspension raycasts
         this.prevLens[0] = this.lens[0]; this.prevLens[1] = this.lens[1];
         this.springF = 0;
@@ -115,7 +146,16 @@ class Bike {
             const sgn = i === 0 ? 1 : -1;   // 0=front, 1=rear
             const wx = this.pos.x + fwdFlat.x * CFG.WHEELBASE / 2 * sgn;
             const wz = this.pos.z + fwdFlat.z * CFG.WHEELBASE / 2 * sgn;
-            const gy = terrain.height(wx, wz);
+            const gyRaw = terrain.height(wx, wz);
+            const rise = gyRaw - this.groundSm[i];
+            if (rise > 0) {
+                const climb = Math.max(2.5, Math.hypot(this.vel.x, this.vel.z)) * slopeAuth;
+                this.groundSm[i] += Math.min(rise, climb * h);
+            } else {
+                this.groundSm[i] = gyRaw;
+            }
+            const gy = this.groundSm[i];
+            this.wheelGy[i] = gy;
             let len = this.pos.y - gy - CFG.WHEEL_R;
             len = THREE.MathUtils.clamp(len, 0, CFG.SUS_MAX);
             this.lens[i] = len;
@@ -126,7 +166,7 @@ class Bike {
                 contacts++;
                 const cv = (this.prevLens[i] - len) / h;
                 let f = CFG.SUS_K * comp + CFG.SUS_C * cv;
-                f = THREE.MathUtils.clamp(f, 0, 3200);
+                f = THREE.MathUtils.clamp(f, 0, 3800);
                 this.springF += f;
                 // pitch torque from suspension forces
                 this.pitchRate += (i === 1 ? f : -f) * (CFG.WHEELBASE / 2) / 150 * h * 0.8;
@@ -145,10 +185,8 @@ class Bike {
             if (this.vel.y < 1) this.up.lerp(T.n, Math.min(1, 8 * h)).normalize();
         }
 
-        // slope along heading -> target pitch on the ground
-        const hF = terrain.height(this.pos.x + fwdFlat.x * 1.5, this.pos.z + fwdFlat.z * 1.5);
-        const hB = terrain.height(this.pos.x - fwdFlat.x * 1.5, this.pos.z - fwdFlat.z * 1.5);
-        const groundPitch = Math.atan2(hF - hB, 3);
+        // slope along heading (from smoothed wheel heights) -> target pitch
+        const groundPitch = Math.atan2(this.wheelGy[0] - this.wheelGy[1], CFG.WHEELBASE);
 
         if (this.crashed) {
             this.crashTimer -= h;
@@ -234,12 +272,20 @@ class Bike {
         // integrate
         this.pos.addScaledVector(this.vel, h);
 
-        // hard ground clamp
-        const gh = terrain.height(this.pos.x, this.pos.z);
-        if (this.pos.y < gh + 0.22) {
-            this.pos.y = gh + 0.22;
+        // ground following: climb rate limited by slope steepness
+        const gRaw = terrain.height(this.pos.x, this.pos.z);
+        const rise = gRaw - this._gndSm;
+        if (rise > 0) {
+            const climb = Math.max(2.5, Math.hypot(this.vel.x, this.vel.z)) * slopeAuth;
+            this._gndSm += Math.min(rise, climb * h);
+        } else {
+            this._gndSm = gRaw;
+        }
+        if (this.pos.y < this._gndSm + 0.22) {
+            this.pos.y = this._gndSm + 0.22;
             if (this.vel.y < 0) this.vel.y *= -0.12;
         }
+
         // world bounds
         const B = terrain.HALF - 8;
         if (Math.abs(this.pos.x) > B) { this.pos.x = Math.sign(this.pos.x) * B; this.vel.x *= -0.3; }

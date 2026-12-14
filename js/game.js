@@ -7,6 +7,7 @@ class Game {
         this.lastHud = 0;
         this.trickTimer = 0;
         this.cameraMode = 0;
+        this.cineAng = 0;
     }
 
     init() {
@@ -53,7 +54,7 @@ class Game {
             const k = map[e.code];
             if (k) { e.preventDefault(); this.keys[k] = true; }
             if (e.code === 'KeyR' && this.keys.reset) this._respawn();
-            if (e.code === 'KeyC' && this.keys.cam) this.cameraMode = (this.cameraMode + 1) % 2;
+            if (e.code === 'KeyC' && this.keys.cam) this.cameraMode = (this.cameraMode + 1) % 3;
         });
         window.addEventListener('keyup', (e) => {
             const k = map[e.code];
@@ -76,12 +77,7 @@ class Game {
     }
 
     _respawn() {
-        const b = this.bike;
-        b.pos.set(0, 3, 300); b.vel.set(0, 0, 0);
-        b.yaw = Math.PI; b.pitch = 0; b.roll = 0;
-        b.pitchRate = 0; b.yawRate = 0;
-        b.crashed = false; b.crashTimer = 0;
-        b.up.set(0, 1, 0);
+        this.bike.place(0, 300, Math.PI);
     }
 
     // ---- trick feedback (no score, just names) ----
@@ -122,26 +118,35 @@ class Game {
 
     _updateCamera(dt) {
         const b = this.bike;
-        const T = new THREE.Vector3();
-        b.fwdFlat(T);
         const spd = b.vel.length();
-        const dist = (this.cameraMode ? 10.5 : 7.2) + spd * 0.06;
-        const height = (this.cameraMode ? 4.6 : 3.1) + b.airTime * 0.8;
-        const target = T.copy(b.pos).addScaledVector(T, 0); // placeholder
-        const behind = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
-        const want = new THREE.Vector3().copy(b.pos)
-            .addScaledVector(behind, dist).add(new THREE.Vector3(0, height, 0));
-        // keep camera above the sand
-        const gh = this.terrain.height(want.x, want.z) + 1.2;
-        if (want.y < gh) want.y = gh;
-        const k = 1 - Math.exp(-dt * 5);
-        this.camPos.lerp(want, k);
-        const look = new THREE.Vector3().copy(b.pos)
-            .addScaledVector(new THREE.Vector3(Math.sin(b.yaw), 0, Math.cos(b.yaw)), 4);
-        this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
-        // storm shake
         this.shake = Math.max(0, this.shake - dt * 1.4);
         const sh = this.shake + this.weather.stormFactor * 0.12;
+        const want = new THREE.Vector3();
+        const look = new THREE.Vector3();
+
+        if (this.cameraMode === 2) {
+            // cinematic: slow orbit to enjoy the alien scenery
+            this.cineAng += dt * 0.14;
+            want.copy(b.pos).add(new THREE.Vector3(
+                Math.sin(this.cineAng) * 13, 4.5 + Math.sin(this.cineAng * 0.7) * 1.5,
+                Math.cos(this.cineAng) * 13));
+            const gh = this.terrain.height(want.x, want.z) + 1.5;
+            if (want.y < gh) want.y = gh;
+            look.copy(b.pos).add(new THREE.Vector3(0, 1.2, 0));
+            this.camPos.lerp(want, 1 - Math.exp(-dt * 2.2));
+            this.camLook.lerp(look, 1 - Math.exp(-dt * 2.2));
+        } else {
+            const dist = (this.cameraMode ? 11 : 7.5) + spd * 0.06;
+            const height = (this.cameraMode ? 4.8 : 3.2) + b.airTime * 0.8;
+            const behind = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
+            want.copy(b.pos).addScaledVector(behind, dist).add(new THREE.Vector3(0, height, 0));
+            const gh = this.terrain.height(want.x, want.z) + 1.2;
+            if (want.y < gh) want.y = gh;
+            this.camPos.lerp(want, 1 - Math.exp(-dt * 5));
+            look.copy(b.pos).addScaledVector(
+                new THREE.Vector3(Math.sin(b.yaw), 0, Math.cos(b.yaw)), 4);
+            this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
+        }
         this.camera.position.copy(this.camPos);
         if (sh > 0.001) {
             this.camera.position.x += (Math.random() - 0.5) * sh;
@@ -172,7 +177,8 @@ class Game {
     start() {
         const loop = () => {
             requestAnimationFrame(loop);
-            const dt = Math.min(this.clock.getDelta(), 1 / 25);
+            let dt = Math.min(this.clock.getDelta(), 1 / 25);
+            if (dt < 1e-4) dt = 1e-4;   // zero-interval frames break the physics
             this._readInput();
             if (window._drive) { this.input.throttle = 1; this.input.steer = 0; this.input.lean = 0; }
             this.weather.update(dt);

@@ -16,7 +16,15 @@ window.addEventListener('load', () => {
         };
         start.addEventListener('click', begin);
         window.addEventListener('keydown', begin);
-        if (location.hash === '#auto') begin();
-        if (location.hash === '#drive') { begin(); window._drive = true; }
+        const tokens = location.hash.slice(1).split(',');
+        if (tokens.includes('auto') || tokens.includes('drive') || tokens.includes('cine')) begin();
+        if (tokens.includes('drive')) window._drive = true;
+        if (tokens.includes('night')) window._game.sky.time = 21.5;
+        if (tokens.includes('storm')) {
+            const w = window._game.weather;
+            w.state = 'STORM'; w.targetStorm = 1; w.targetHaze = 0.5;
+            w.stormFactor = 1; w.timer = 9999;
+        }
+        if (tokens.includes('cine')) window._game.cameraMode = 2;
     }, 60);
 });

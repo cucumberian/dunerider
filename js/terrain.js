@@ -8,6 +8,7 @@ class Terrain {
         this.GSTEP = 2;                   // global grid step
         this.GN = this.SIZE / this.GSTEP + 1;   // 801 verts per side
         this.CHUNK = 80;                  // chunk size in meters
+        this.VS = 2;                      // near voxel size (block edge, meters)
         this.CRES = 40;                   // full-res verts per chunk side
         this.base = new Float32Array(this.GN * this.GN);
         this.delta = new Float32Array(this.GN * this.GN);  // deformable sand
@@ -182,14 +183,22 @@ class Terrain {
     }
 
     // ---------------- runtime sampling ----------------
+    _colRaw(gi, gj) {
+        const i = Math.min(this.GN - 1, Math.max(0, gi));
+        const j = Math.min(this.GN - 1, Math.max(0, gj));
+        const k = j * this.GN + i;
+        return this.base[k] + this.delta[k];
+    }
+
+    _quant(h, vs) { return Math.round(h / vs) * vs; }
+
+    // blocky height: the top of the voxel column containing the point,
+    // exactly what the rendered block top face is
     height(x, z) {
-        const fx = (x + this.HALF) / this.GSTEP, fz = (z + this.HALF) / this.GSTEP;
-        if (fx < 0 || fz < 0 || fx > this.GN - 1 || fz > this.GN - 1) return 0;
-        const i = Math.min(this.GN - 2, fx | 0), j = Math.min(this.GN - 2, fz | 0);
-        const tx = fx - i, tz = fz - j, gn = this.GN, k = j * gn + i;
-        const h00 = this.base[k] + this.delta[k],       h10 = this.base[k + 1] + this.delta[k + 1];
-        const h01 = this.base[k + gn] + this.delta[k + gn], h11 = this.base[k + gn + 1] + this.delta[k + gn + 1];
-        return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+        const gx = Math.floor((x + this.HALF) / this.GSTEP);
+        const gz = Math.floor((z + this.HALF) / this.GSTEP);
+        if (gx < 0 || gz < 0 || gx > this.GN - 1 || gz > this.GN - 1) return 0;
+        return this._quant(this._colRaw(gx, gz), this.VS);
     }
 
     normal(x, z, out) {
@@ -199,7 +208,7 @@ class Terrain {
         return out;
     }
 
-    // ---------------- rendering ----------------
+    // ---------------- voxel rendering ----------------
     _makeMaterial() {
         const c = document.createElement('canvas');
         c.width = c.height = 64;
@@ -248,98 +257,136 @@ class Terrain {
     }
 
     _buildChunks() {
-        const nChunks = this.SIZE / this.CHUNK;   // 20x20
+        const nChunks = this.SIZE / this.CHUNK;
+        this.nChunks = nChunks;
         for (let cz = 0; cz < nChunks; cz++) {
             for (let cx = 0; cx < nChunks; cx++) {
-                const ch = this._buildChunk(cx, cz);
+                const ch = {
+                    cx, cz,
+                    x0: cx * this.CHUNK - this.HALF,
+                    z0: cz * this.CHUNK - this.HALF,
+                    gi0: (cx * this.CHUNK) / this.GSTEP,
+                    gj0: (cz * this.CHUNK) / this.GSTEP,
+                    dirty: true, age: Math.random() * 0.4,
+                };
+                ch.full = this._makeVoxelMesh(ch, this.VS);
+                ch.lod = this._makeVoxelMesh(ch, this.VS * 4);
                 this.chunks.push(ch);
                 this.scene.add(ch.full);
                 this.scene.add(ch.lod);
             }
         }
-        this.nChunks = nChunks;
     }
 
-    _buildChunk(cx, cz) {
-        const x0 = cx * this.CHUNK - this.HALF, z0 = cz * this.CHUNK - this.HALF;
-        const mk = (res) => {
-            const n = res + 1, step = this.CHUNK / res;
-            const g = new THREE.BufferGeometry();
-            const pos = new Float32Array(n * n * 3);
-            const nor = new Float32Array(n * n * 3);
-            const col = new Float32Array(n * n * 3);
-            const uv  = new Float32Array(n * n * 2);
-            const idx = [];
-            for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-                const k = j * n + i;
-                pos[k * 3] = i * step; pos[k * 3 + 2] = j * step;
-                uv[k * 2] = (x0 + i * step) / 6; uv[k * 2 + 1] = (z0 + j * step) / 6;
-            }
-            for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
-                const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-                idx.push(a, c, b, b, c, d);
-            }
-            g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-            g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-            g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-            g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-            g.setIndex(idx);
-            g.userData = { n, step, gs: step / this.GSTEP };
-            return g;
-        };
-        const full = mk(this.CRES), lod = mk(this.CRES / 2);
-        const ch = {
-            cx, cz, x0, z0,
-            gi0: Math.round((x0 + this.HALF) / this.GSTEP),
-            gj0: Math.round((z0 + this.HALF) / this.GSTEP),
-            full: null, lod: null, dirty: true, age: Math.random() * 0.4,
-        };
-        ch.full = this._finishChunkMesh(full, ch, false);
-        ch.lod  = this._finishChunkMesh(lod,  ch, true);
-        return ch;
-    }
-
-    _finishChunkMesh(m, ch, isLod) {
-        const mesh = new THREE.Mesh(m, this.material);
-        this._refreshChunk(mesh, ch);
+    _makeVoxelMesh(ch, vs) {
+        const ncols = this.CHUNK / vs;
+        const maxQ = ncols * ncols * 4;      // tops + worst-case walls
+        const g = new THREE.BufferGeometry();
+        const vc = maxQ * 4;
+        g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));
+        g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vc * 3), 3));
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vc * 2), 2));
+        const idx = new Uint16Array(maxQ * 6);
+        for (let q = 0; q < maxQ; q++) {
+            const b = q * 4, o = q * 6;
+            idx[o] = b; idx[o + 1] = b + 1; idx[o + 2] = b + 2;
+            idx[o + 3] = b + 2; idx[o + 4] = b + 1; idx[o + 5] = b + 3;
+        }
+        g.setIndex(new THREE.BufferAttribute(idx, 1));
+        g.userData = { vs, ncols, maxQ };
+        g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 35, 0), 140);
+        const mesh = new THREE.Mesh(g, this.material);
         mesh.position.set(ch.x0 + this.CHUNK / 2, 0, ch.z0 + this.CHUNK / 2);
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
-        mesh.visible = !isLod;
-        mesh.userData.isLod = isLod;
+        mesh.visible = false;
         return mesh;
     }
 
-    _refreshChunk(m, ch) {
-        const g = m.geometry, n = g.userData.n, step = g.userData.step;
-        const pos = g.attributes.position.array, nor = g.attributes.normal.array, col = g.attributes.color.array;
-        const gn = this.GN, gs = g.userData.gs, base = this.base, delta = this.delta;
-        for (let j = 0; j < n; j++) {
-            const gj = ch.gj0 + j * gs;
-            for (let i = 0; i < n; i++) {
-                const gi = ch.gi0 + i * gs;
-                const k = gj * gn + gi;
-                const kk = j * n + i;
-                const h = base[k] + delta[k];
-                pos[kk * 3 + 1] = h;
-                const kl = gj * gn + Math.max(gi - 1, 0), kr = gj * gn + Math.min(gi + 1, gn - 1);
-                const kd = Math.max(gj - 1, 0) * gn + gi, ku = Math.min(gj + 1, gn - 1) * gn + gi;
-                const hl = base[kl] + delta[kl], hr = base[kr] + delta[kr];
-                const hd = base[kd] + delta[kd], hu = base[ku] + delta[ku];
-                let nx = (hl - hr) / (2 * this.GSTEP), nz = (hd - hu) / (2 * this.GSTEP);
-                const len = Math.sqrt(nx * nx + 1 + nz * nz);
-                nx /= len; nz /= len;
-                nor[kk * 3] = nx; nor[kk * 3 + 1] = 1 / len; nor[kk * 3 + 2] = nz;
-                // sand / rock blending by steepness and altitude
-                const rocky = THREE.MathUtils.clamp((1 - 1 / len) * 3.4 - 0.32 + Math.max(0, h - 30) * 0.015, 0, 1);
-                const shade = THREE.MathUtils.clamp(0.5 + (1 / len) * 0.52 + h * 0.003, 0.28, 1.05);
-                const r = 0.86 + rocky * (0.55 - 0.86), gg = 0.70 + rocky * (0.47 - 0.70), b = 0.47 + rocky * (0.45 - 0.47);
-                col[kk * 3] = r * shade; col[kk * 3 + 1] = gg * shade; col[kk * 3 + 2] = b * shade;
+    // rebuild the block mesh of one chunk from quantized column heights
+    _refreshVoxel(mesh, ch) {
+        const g = mesh.geometry, u = g.userData;
+        const vs = u.vs, ncols = u.ncols, maxQ = u.maxQ, gn = this.GN;
+        const pos = g.attributes.position.array, nor = g.attributes.normal.array;
+        const col = g.attributes.color.array, uv = g.attributes.uv.array;
+        const half = this.CHUNK / 2, gs = vs / this.GSTEP;
+        const N = this.noise;
+        let q = 0;
+        // CCW quad emitter: BL, BR, TL, TR + outward normal
+        const emit = (P, n, c, U) => {
+            if (q >= maxQ) return;
+            const b = q * 12, bu = q * 8;
+            for (let v = 0; v < 4; v++) {
+                pos[b + v * 3] = P[v][0]; pos[b + v * 3 + 1] = P[v][1]; pos[b + v * 3 + 2] = P[v][2];
+                nor[b + v * 3] = n[0]; nor[b + v * 3 + 1] = n[1]; nor[b + v * 3 + 2] = n[2];
+                col[b + v * 3] = c[0]; col[b + v * 3 + 1] = c[1]; col[b + v * 3 + 2] = c[2];
+                uv[bu + v * 2] = U[v][0]; uv[bu + v * 2 + 1] = U[v][1];
+            }
+            q++;
+        };
+        for (let cj = 0; cj < ncols; cj++) {
+            for (let ci = 0; ci < ncols; ci++) {
+                const gx = ch.gi0 + ci * gs, gz = ch.gj0 + cj * gs;
+                const lx = ci * vs - half, lz = cj * vs - half;
+                const k = gz * gn + gx;
+                const H = this._quant(this.base[k] + this.delta[k], vs);
+                const hl = this._colRaw(gx - 1, gz), hr = this._colRaw(gx + 1, gz);
+                const hd = this._colRaw(gx, gz - 1), hu = this._colRaw(gx, gz + 1);
+                const sl = Math.hypot((hr - hl) / 4, (hu - hd) / 4);
+                const rocky = THREE.MathUtils.clamp(sl * 1.3 - 0.32 + Math.max(0, H - 30) * 0.012, 0, 1);
+                const jit = 0.9 + N._hash(gx * 3 + 7, gz * 5 + 3) * 0.18;
+                const shade = THREE.MathUtils.clamp(0.74 + H * 0.003, 0.45, 1.05) * jit;
+                const c = [
+                    (0.93 + rocky * -0.35) * shade,
+                    (0.74 + rocky * -0.24) * shade,
+                    0.47 * shade,
+                ];
+                const wx = ch.x0 + ci * vs, wz = ch.z0 + cj * vs;
+                // top face (z descending keeps the winding CCW from above)
+                emit(
+                    [[lx, H, lz + vs], [lx + vs, H, lz + vs], [lx, H, lz], [lx + vs, H, lz]],
+                    [0, 1, 0], c,
+                    [[wx / vs, (wz + vs) / vs], [(wx + vs) / vs, (wz + vs) / vs],
+                     [wx / vs, wz / vs], [(wx + vs) / vs, wz / vs]]
+                );
+                // side walls where the neighbour column is lower
+                const yb = this._colHq(gx + gs, gz, vs);        // +x neighbour
+                if (yb < H - 0.01) emit(
+                    [[lx + vs, yb, lz + vs], [lx + vs, yb, lz], [lx + vs, H, lz + vs], [lx + vs, H, lz]],
+                    [1, 0, 0], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
+                    [[(wz + vs) / vs, yb / vs], [wz / vs, yb / vs], [(wz + vs) / vs, H / vs], [wz / vs, H / vs]]
+                );
+                const yn = this._colHq(gx - gs, gz, vs);        // -x neighbour
+                if (yn < H - 0.01) emit(
+                    [[lx, yn, lz], [lx, yn, lz + vs], [lx, H, lz], [lx, H, lz + vs]],
+                    [-1, 0, 0], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
+                    [[wz / vs, yn / vs], [(wz + vs) / vs, yn / vs], [wz / vs, H / vs], [(wz + vs) / vs, H / vs]]
+                );
+                const yp = this._colHq(gx, gz + gs, vs);        // +z neighbour
+                if (yp < H - 0.01) emit(
+                    [[lx, yp, lz + vs], [lx + vs, yp, lz + vs], [lx, H, lz + vs], [lx + vs, H, lz + vs]],
+                    [0, 0, 1], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
+                    [[wx / vs, yp / vs], [(wx + vs) / vs, yp / vs], [wx / vs, H / vs], [(wx + vs) / vs, H / vs]]
+                );
+                const ym = this._colHq(gx, gz - gs, vs);        // -z neighbour
+                if (ym < H - 0.01) emit(
+                    [[lx + vs, ym, lz], [lx, ym, lz], [lx + vs, H, lz], [lx, H, lz]],
+                    [0, 0, -1], [c[0] * 0.62, c[1] * 0.62, c[2] * 0.62],
+                    [[(wx + vs) / vs, ym / vs], [wx / vs, ym / vs], [(wx + vs) / vs, H / vs], [wx / vs, H / vs]]
+                );
             }
         }
+        g.setDrawRange(0, q * 6);
         g.attributes.position.needsUpdate = true;
         g.attributes.normal.needsUpdate = true;
         g.attributes.color.needsUpdate = true;
+        g.attributes.uv.needsUpdate = true;
+    }
+
+    // quantized column height (blocky top surface)
+    _colHq(gi, gj, vs) {
+        return this._quant(this._colRaw(gi, gj), vs);
     }
 
     _buildRocks() {
@@ -384,22 +431,20 @@ class Terrain {
 
     update(px, pz, dt, wind, windStrength) {
         this.frame++;
-        // LOD swap by distance to the player's chunk
         const pcx = Math.floor((px + this.HALF) / this.CHUNK);
         const pcz = Math.floor((pz + this.HALF) / this.CHUNK);
         for (const ch of this.chunks) {
-            const near = Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz)) <= 2;
-            ch.full.visible = near;
-            ch.lod.visible = !near;
+            const d = Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz));
+            ch.full.visible = d <= 1;      // detailed 2m voxels right around the bike
+            ch.lod.visible = d > 1 && d <= 4;
         }
-        // staggered maintenance near the player
         for (const ch of this.chunks) {
             if (Math.max(Math.abs(ch.cx - pcx), Math.abs(ch.cz - pcz)) > 2) continue;
             ch.age += dt;
             if (!ch.dirty && ch.age < 0.12) continue;
             const work = Math.min(ch.age, 0.25);
             ch.age = 0;
-            const gn = this.GN, n = this.CRES + 1;
+            const gn = this.GN, n = this.CHUNK / this.GSTEP + 1;
             // sand slowly settles back into ruts
             const decay = Math.exp(-CFG.RELAX_RATE * work);
             for (let j = 0; j < n; j++) {
@@ -415,15 +460,15 @@ class Terrain {
                 const wl = Math.hypot(wind.x, wind.z) || 1;
                 const ux = wind.x / wl, uz = wind.z / wl;
                 const st = CFG.WIND_TRANSPORT * windStrength * work;
-                for (let j = 1; j < this.CRES; j += 2) {
-                    const gj = ch.gj0 + j * 2;
-                    for (let i = 1; i < this.CRES; i += 2) {
-                        const gi = ch.gi0 + i * 2;
+                for (let j = 1; j < this.CHUNK / this.GSTEP; j += 2) {
+                    const gj = ch.gj0 + j;
+                    for (let i = 1; i < this.CHUNK / this.GSTEP; i += 2) {
+                        const gi = ch.gi0 + i;
                         const k = gj * gn + gi;
-                        const hi = Math.min(gn - 1, Math.max(0, Math.round(gi + ux * 2)));
-                        const hj = Math.min(gn - 1, Math.max(0, Math.round(gj + uz * 2)));
-                        const di = Math.min(gn - 1, Math.max(0, Math.round(gi - ux * 2)));
-                        const dj = Math.min(gn - 1, Math.max(0, Math.round(gj - uz * 2)));
+                        const hi = Math.min(gn - 1, Math.max(0, gi + Math.round(ux * 2)));
+                        const hj = Math.min(gn - 1, Math.max(0, gj + Math.round(uz * 2)));
+                        const di = Math.min(gn - 1, Math.max(0, gi - Math.round(ux * 2)));
+                        const dj = Math.min(gn - 1, Math.max(0, gj - Math.round(uz * 2)));
                         const hUp = this.base[hj * gn + hi] + this.delta[hj * gn + hi];
                         const hDn = this.base[dj * gn + di] + this.delta[dj * gn + di];
                         const slope = (hUp - hDn) * 0.5;
@@ -435,8 +480,8 @@ class Terrain {
                 }
             }
             if (ch.dirty) {
-                this._refreshChunk(ch.full, ch);
-                this._refreshChunk(ch.lod, ch);
+                this._refreshVoxel(ch.full, ch);
+                this._refreshVoxel(ch.lod, ch);
                 ch.dirty = false;
             }
         }

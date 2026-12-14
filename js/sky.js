@@ -46,6 +46,8 @@ class Sky {
         this.moonDisc = disc(0xdfe6ff, 16);
 
         this.sunDir = new THREE.Vector3(0, 1, 0);
+        this._buildGiant();
+        this._sunI = 1;
         // color keyframes over the day
         this.stops = [
             { h: 0,    sky: 0x070a16, fog: 0x0b1020, sun: 0x223044, sunI: 0, amb: 0.10 },
@@ -61,6 +63,67 @@ class Sky {
         this._c = { sky: new THREE.Color(), fog: new THREE.Color(), sun: new THREE.Color() };
     }
 
+    // the gas giant this planet orbits, with rings, hanging in the sky
+    _buildGiant() {
+        // banded planet texture
+        const c = document.createElement('canvas');
+        c.width = 128; c.height = 64;
+        const ctx = c.getContext('2d');
+        const img = ctx.createImageData(128, 64);
+        const nz = new Noise(555);
+        const pal = [[0.78, 0.62, 0.42], [0.88, 0.76, 0.55], [0.62, 0.44, 0.30], [0.83, 0.68, 0.48]];
+        for (let y = 0; y < 64; y++) {
+            const band = Math.sin(y * 0.45 + nz.n1(y * 0.3) * 2.2);
+            const p = pal[Math.abs(Math.floor(band * 1.99 + 2)) % 4];
+            for (let x = 0; x < 128; x++) {
+                const w = 0.85 + nz.n2(x * 0.08, y * 0.2) * 0.3;
+                img.data[(y * 128 + x) * 4] = Math.min(255, p[0] * 255 * w);
+                img.data[(y * 128 + x) * 4 + 1] = Math.min(255, p[1] * 255 * w);
+                img.data[(y * 128 + x) * 4 + 2] = Math.min(255, p[2] * 255 * w);
+                img.data[(y * 128 + x) * 4 + 3] = 255;
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        const tex = new THREE.CanvasTexture(c);
+        tex.magFilter = tex.minFilter = THREE.NearestFilter;
+
+        this.giantGroup = new THREE.Group();
+        this.giant = new THREE.Mesh(new THREE.SphereGeometry(95, 14, 10),
+            new THREE.MeshBasicMaterial({ map: tex, fog: false }));
+        this.giant.frustumCulled = false;
+        this.giantGroup.add(this.giant);
+
+        // rings: flat bands of vertex-colored quads
+        const NB = 8, SEG = 26, r0 = 120, r1 = 215;
+        const pos = [], col = [];
+        const bandCol = [[0.85, 0.72, 0.5], [0.6, 0.45, 0.32], [0.75, 0.62, 0.45], [0.5, 0.4, 0.3]];
+        for (let b = 0; b < NB; b++) {
+            const ra = r0 + (r1 - r0) * b / NB, rb = r0 + (r1 - r0) * (b + 1) / NB;
+            const cc = bandCol[b % 4];
+            const dim = 0.55 + 0.45 * Math.sin(b * 2.1);
+            for (let sg = 0; sg < SEG; sg++) {
+                const a0 = sg / SEG * Math.PI * 2, a1 = (sg + 1) / SEG * Math.PI * 2;
+                const push = (r, a) => pos.push(Math.cos(a) * r, 0, Math.sin(a) * r);
+                const ca = cc.map(v => v * dim);
+                push(ra, a0); push(rb, a0); push(ra, a1);
+                push(ra, a1); push(rb, a0); push(rb, a1);
+                for (let k = 0; k < 6; k++) col.push(ca[0], ca[1], ca[2]);
+            }
+        }
+        const rg = new THREE.BufferGeometry();
+        rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+        rg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+        this.rings = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({
+            vertexColors: true, transparent: true, opacity: 0.85,
+            fog: false, side: THREE.DoubleSide, depthWrite: false,
+        }));
+        this.rings.frustumCulled = false;
+        this.rings.rotation.set(-0.55, 0.3, 0.15);
+        this.giantGroup.add(this.rings);
+        this.scene.add(this.giantGroup);
+        this.giantDir = new THREE.Vector3(0, 0.5, -1);
+    }
+
     _sample(t) {
         const s = this.stops;
         let a = s[0], b = s[s.length - 1];
@@ -71,14 +134,14 @@ class Sky {
         this._c.sky.setHex(a.sky).lerp(new THREE.Color(b.sky), f);
         this._c.fog.setHex(a.fog).lerp(new THREE.Color(b.fog), f);
         this._c.sun.setHex(a.sun).lerp(new THREE.Color(b.sun), f);
-        return {
-            sunI: a.sunI + (b.sunI - a.sunI) * f,
-            amb: a.amb + (b.amb - a.amb) * f,
-        };
+        const sunI = a.sunI + (b.sunI - a.sunI) * f;
+        this._sunI = sunI;
+        return { sunI, amb: a.amb + (b.amb - a.amb) * f };
     }
 
     update(dt, weather) {
         this.time = (this.time + dt * 24 / CFG.DAY_LENGTH) % 24;
+        this.giant.rotation.y += dt * 0.03;
         const th = (this.time / 24) * Math.PI * 2 - Math.PI / 2;
         this.sunDir.set(Math.cos(th), Math.sin(th), 0.35).normalize();
         const elev = Math.max(0, this.sunDir.y);
@@ -108,6 +171,12 @@ class Sky {
     }
 
     updateVisuals(camera) {
+        const ang = this.time / 24 * Math.PI + 1.2;
+        this.giantDir.set(Math.cos(ang) * 0.9, 0.3 + Math.sin(ang) * 0.42, -0.55).normalize();
+        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 800);
+        const glow = 0.32 + 0.75 * this._sunI;
+        this.giant.material.color.setScalar(glow);
+        this.rings.material.color.setScalar(glow * 0.9);
         this.stars.position.copy(camera.position);
         this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 820);
         this.sunDisc.lookAt(camera.position);
