@@ -17,11 +17,11 @@ class Game {
         this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
         this.renderer.setPixelRatio(1);
         this.scene = new THREE.Scene();
-        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 4200);
+        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 20000);
 
         this.sky = new Sky(this.scene);
         this.weather = new Weather(42);
-        this.terrain = new Terrain(this.scene, 7);
+        this.terrain = new Planet(this.scene, 7);
         // world generation is batched so the page stays responsive
         this.terrain.generate(() => {
             this.sand = new SandFX(this.scene, this.terrain);
@@ -30,8 +30,8 @@ class Game {
             this._resize();
             window.addEventListener('resize', () => this._resize());
             this.clock = new THREE.Clock();
-            this.camPos = new THREE.Vector3(0, 6, 3010);
-            this.camLook = new THREE.Vector3();
+            this.camPos = this.bike.pos.clone().addScaledVector(this.bike.up, 4);
+            this.camLook = this.bike.pos.clone();
             this.shake = 0;
             if (onReady) onReady();
         }, (p) => {
@@ -55,8 +55,8 @@ class Game {
             KeyS: 'brake', ArrowDown: 'brake',
             KeyA: 'left', ArrowLeft: 'left',
             KeyD: 'right', ArrowRight: 'right',
-            ShiftLeft: 'leanBack', ShiftRight: 'leanBack', KeyF: 'leanFwd',
-            Space: 'hop', KeyR: 'reset', KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
+            ShiftLeft: 'leanBack', ShiftRight: 'leanBack', Space: 'leanFwd', KeyR: 'reset',
+            Space: 'hop', Space: 'hop', KeyR: 'reset', KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
         };
         window.addEventListener('keydown', (e) => {
             const k = map[e.code];
@@ -79,8 +79,10 @@ class Game {
         const i = this.input, K = this.keys;
         i.throttle = K.throttle ? 1 : 0;
         i.brake = K.brake ? 1 : 0;
-        i.steer = (K.left ? 1 : 0) - (K.right ? 1 : 0);
-        i.lean = (K.leanBack ? 1 : 0) - (K.leanFwd ? 1 : 0);   // flips only on Q/E
+        i.steer = (K.right ? 1 : 0) - (K.left ? 1 : 0);   // +1 = right
+        const airborne = !this.bike.contacts[0] && !this.bike.contacts[1];
+        // Space: hop on the ground, forward-flip in the air
+        i.lean = (K.leanBack ? 1 : 0) - ((K.leanFwd && airborne) ? 1 : 0);
         this.bike.setSteerVis(i.steer);
     }
 
@@ -131,43 +133,46 @@ class Game {
         const sh = this.shake + this.weather.stormFactor * 0.12;
         const want = new THREE.Vector3();
         const look = new THREE.Vector3();
+        const hd = b.fwdFlat(new THREE.Vector3());
+        const up = b.up;
 
         if (this.cameraMode === 3) {
             // wheel-spoke view: tight over-the-shoulder cam
-            const fwd3 = new THREE.Vector3(Math.sin(b.yaw), 0, Math.cos(b.yaw));
-            want.copy(b.pos).addScaledVector(fwd3, -0.6).addScaledVector(b.up, 1.5);
-            look.copy(b.pos).addScaledVector(fwd3, 12).addScaledVector(b.up, 1.0);
+            want.copy(b.pos).addScaledVector(hd, -0.6).addScaledVector(up, 1.5);
+            look.copy(b.pos).addScaledVector(hd, 12).addScaledVector(up, 1.0);
             this.camPos.lerp(want, 1 - Math.exp(-dt * 10));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
         } else if (this.cameraMode === 2) {
-            // cinematic: slow orbit to enjoy the alien scenery
+            // cinematic: slow orbit around the bike (axis = local up)
             this.cineAng += dt * 0.14;
-            want.copy(b.pos).add(new THREE.Vector3(
-                Math.sin(this.cineAng) * 13, 4.5 + Math.sin(this.cineAng * 0.7) * 1.5,
-                Math.cos(this.cineAng) * 13));
-            const gh = this.terrain.height(want.x, want.z) + 1.5;
-            if (want.y < gh) want.y = gh;
-            look.copy(b.pos).add(new THREE.Vector3(0, 1.2, 0));
+            const t1 = new THREE.Vector3(1, 0, 0).cross(up).normalize();
+            const t2 = new THREE.Vector3().crossVectors(up, t1);
+            want.copy(b.pos)
+                .addScaledVector(t1, Math.sin(this.cineAng) * 13)
+                .addScaledVector(t2, Math.cos(this.cineAng) * 13)
+                .addScaledVector(up, 4.5 + Math.sin(this.cineAng * 0.7) * 1.5);
+            const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.5;
+            if (want.length() < minR) want.setLength(minR);
+            look.copy(b.pos).addScaledVector(up, 1.2);
             this.camPos.lerp(want, 1 - Math.exp(-dt * 2.2));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 2.2));
         } else {
-            const dist = (this.cameraMode ? 9.5 : 6.8) + spd * 0.02;
-            const height = (this.cameraMode ? 4.8 : 3.2) + b.airTime * 0.8;
-            const behind = new THREE.Vector3(-Math.sin(b.yaw), 0, -Math.cos(b.yaw));
-            want.copy(b.pos).addScaledVector(behind, dist).add(new THREE.Vector3(0, height, 0));
-            const gh = this.terrain.height(want.x, want.z) + 1.2;
-            if (want.y < gh) want.y = gh;
+            const dist = (this.cameraMode ? 9.5 : this.camDist) + spd * 0.015;
+            const height = (this.cameraMode ? 4.2 : this.camHeight) + b.airTime * 0.5;
+            want.copy(b.pos).addScaledVector(hd, -dist).addScaledVector(up, height);
+            const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.2;
+            if (want.length() < minR) want.setLength(minR);
             this.camPos.lerp(want, 1 - Math.exp(-dt * 5));
-            look.copy(b.pos).addScaledVector(
-                new THREE.Vector3(Math.sin(b.yaw), 0, Math.cos(b.yaw)), 4);
+            look.copy(b.pos).addScaledVector(hd, 4).addScaledVector(up, 0.5);
             this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
         }
         this.camera.position.copy(this.camPos);
         if (sh > 0.001) {
-            this.camera.position.x += (Math.random() - 0.5) * sh;
-            this.camera.position.y += (Math.random() - 0.5) * sh;
+            this.camera.position.addScaledVector(up, (Math.random() - 0.5) * sh);
         }
         this.camera.lookAt(this.camLook);
+        // keep camera up aligned with the bike's radial up
+        this.camera.up.copy(up);
     }
 
     _updateHud() {
@@ -200,7 +205,7 @@ class Game {
             this.weather.update(dt);
             this.sky.update(dt, this.weather);
             this.bike.update(dt, this.input, this.weather, this.sand);
-            this.terrain.update(this.bike.pos.x, this.bike.pos.z, dt,
+            this.terrain.update(this.bike.pos, dt,
                 this.weather.wind, this.weather.strength());
             this.sand.update(dt, this.weather.wind, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
@@ -216,6 +221,13 @@ class Game {
                 if (this.trickTimer <= 0) document.getElementById('popup').className = '';
             }
             this.renderer.render(this.scene, this.camera);
+            if (!this._statT || performance.now() - this._statT > 2000) {
+                this._statT = performance.now();
+                console.log('RENDER tris:', this.renderer.info.render.triangles,
+                    'calls:', this.renderer.info.render.calls,
+                    'chunks:', this.terrain.chunks.size, 'queue:', this.terrain.buildQueue.length,
+                    'bikeY:', this.bike.pos.length().toFixed(1));
+            }
             } catch (e) {
                 if (!this._errLogged) {
                     this._errLogged = true;

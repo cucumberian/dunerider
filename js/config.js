@@ -18,7 +18,7 @@ const CFG = {
     SUS_K: 12000,
     SUS_C: 1800,
     ENGINE_ACC: 20.0,
-    BRAKE_ACC: 9.0,
+    BRAKE_ACC: 14.0,
     TOP_SPEED: 83,
     SAND_GRIP: 0.62,     // base traction on soft sand
     LAT_GRIP: 5.2,

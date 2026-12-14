@@ -137,9 +137,9 @@ class Sky {
         const SR = 2400;
         for (let i = 0; i < 600; i++) {
             const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 0.95);
-            sp[i * 3] = Math.sin(p) * Math.cos(t) * SR;
-            sp[i * 3 + 1] = Math.cos(p) * SR;
-            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * SR;
+            sp[i * 3] = Math.sin(p) * Math.cos(t) * 6000;
+            sp[i * 3 + 1] = Math.cos(p) * 6000;
+            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * 6000;
         }
         sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
         this.stars = new THREE.Points(sg, new THREE.PointsMaterial({
@@ -167,14 +167,14 @@ class Sky {
         this._sunI = 1;
         // color keyframes over the day
         this.stops = [
-            { h: 0,    sky: 0x070a16, fog: 0x0b1020, sun: 0x223044, sunI: 0, amb: 0.10 },
-            { h: 5,    sky: 0x141a30, fog: 0x1a2038, sun: 0x30405c, sunI: 0, amb: 0.14 },
-            { h: 6.5,  sky: 0x6a5a8c, fog: 0x8a6a5c, sun: 0xff9a50, sunI: 0.45, amb: 0.28 },
-            { h: 8,    sky: 0x9ec2e8, fog: 0xd6c4a2, sun: 0xffd9a0, sunI: 0.95, amb: 0.5 },
-            { h: 13,   sky: 0xa8cdf0, fog: 0xdccbaa, sun: 0xfff2dc, sunI: 1.15, amb: 0.55 },
-            { h: 17.5, sky: 0xa8927e, fog: 0xd8a878, sun: 0xffb060, sunI: 0.85, amb: 0.45 },
-            { h: 19,   sky: 0x7a4a58, fog: 0x9a5a48, sun: 0xff7a38, sunI: 0.4, amb: 0.28 },
-            { h: 20.5, sky: 0x1a1834, fog: 0x241c38, sun: 0x30405c, sunI: 0, amb: 0.14 },
+            { h: 0,    sky: 0x070a16, fog: 0x0a0d18, sun: 0x223044, sunI: 0, amb: 0.10 },
+            { h: 5,    sky: 0x141a30, fog: 0x161a2c, sun: 0x30405c, sunI: 0, amb: 0.14 },
+            { h: 6.5,  sky: 0x6a5a8c, fog: 0x9a5a3c, sun: 0xff9a50, sunI: 0.45, amb: 0.28 },
+            { h: 8,    sky: 0x9ec2e8, fog: 0xd8a868, sun: 0xffd9a0, sunI: 0.95, amb: 0.5 },
+            { h: 13,   sky: 0xa8cdf0, fog: 0xe0b47c, sun: 0xfff2dc, sunI: 1.15, amb: 0.55 },
+            { h: 17.5, sky: 0xa8927e, fog: 0xd89058, sun: 0xffb060, sunI: 0.85, amb: 0.45 },
+            { h: 19,   sky: 0x7a4a58, fog: 0x8a4a34, sun: 0xff7a38, sunI: 0.4, amb: 0.28 },
+            { h: 20.5, sky: 0x1a1834, fog: 0x141020, sun: 0x30405c, sunI: 0, amb: 0.14 },
             { h: 24,   sky: 0x070a16, fog: 0x0b1020, sun: 0x223044, sunI: 0, amb: 0.10 },
         ];
         this._c = { sky: new THREE.Color(), fog: new THREE.Color(), sun: new THREE.Color() };
@@ -202,11 +202,11 @@ class Sky {
                 void main() {
                     vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
                     vec3 rd = normalize(wp - cameraPosition);
-                    vec3 r0 = cameraPosition - vec3(0.0, -6371000.0, 0.0);
+                    vec3 r0 = cameraPosition;
                     vColor = atmosphere(rd, r0, uSunDir, uSunI,
-                        6371000.0, 6471000.0,
-                        vec3(5.5e-6, 13.0e-6, 22.4e-6), 21e-6,
-                        8000.0, 1200.0, 0.758);
+                        2600.0, 3050.0,
+                        vec3(2.75e-3, 6.5e-3, 1.12e-2), 4e-3,
+                        140.0, 40.0, 0.758);
                     vDir = rd;
                     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
                 }
@@ -260,13 +260,13 @@ class Sky {
         tex.magFilter = tex.minFilter = THREE.NearestFilter;
 
         this.giantGroup = new THREE.Group();
-        this.giant = new THREE.Mesh(new THREE.SphereGeometry(750, 18, 12),
+        this.giant = new THREE.Mesh(new THREE.SphereGeometry(3400, 18, 12),
             new THREE.MeshLambertMaterial({ map: tex, fog: false }));
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
         // rings: flat bands of vertex-colored quads
-        const NB = 9, SEG = 30, r0 = 1000, r1 = 1750;
+        const NB = 9, SEG = 30, r0 = 4400, r1 = 7200;
         const pos = [], col = [];
         const bandCol = [[0.85, 0.72, 0.5], [0.6, 0.45, 0.32], [0.75, 0.62, 0.45], [0.5, 0.4, 0.3]];
         for (let b = 0; b < NB; b++) {
@@ -299,12 +299,12 @@ class Sky {
         this.giantGroup.add(this.moonPlane);
         this.moons = [];
         // Kepler's third law: angular speed ~ orb^-1.5 (inner moons faster)
-        const KEPLER_K = 900;
+        const KEPLER_K = 2600;
         const mdefs = [
-            { r: 34, orb: 1150, col: 0xd8c8a8 },
-            { r: 22, orb: 1350, col: 0xb8a890 },
-            { r: 46, orb: 1550, col: 0xc8b090 },
-            { r: 18, orb: 950,  col: 0xa89878 },
+            { r: 90,  orb: 5200, col: 0xd8c8a8 },
+            { r: 60,  orb: 6300, col: 0xb8a890 },
+            { r: 130, orb: 7400, col: 0xc8b090 },
+            { r: 50,  orb: 4800, col: 0xa89878 },
         ];
         for (let i = 0; i < mdefs.length; i++) {
             const d = mdefs[i];
@@ -315,6 +315,37 @@ class Sky {
             this.moons.push({ mesh: moon, orb: d.orb, sp: KEPLER_K / Math.pow(d.orb, 1.5),
                               ang: Math.random() * 6.28 });
         }
+        // ring plane basis in world space (planet orbits inside this plane)
+        this.ringN = new THREE.Vector3(0, 1, 0).applyQuaternion(this.moonPlane.quaternion).normalize();
+        this.ringE1 = new THREE.Vector3(1, 0, 0).applyQuaternion(this.moonPlane.quaternion)
+            .addScaledVector(this.ringN, -new THREE.Vector3(1, 0, 0).applyQuaternion(this.moonPlane.quaternion).dot(this.ringN))
+            .normalize();
+        this.ringE2 = new THREE.Vector3().crossVectors(this.ringN, this.ringE1).normalize();
+
+        // asteroid belt around the PLAYER planet, in the ring plane
+        const AN = 900;
+        const ap = new Float32Array(AN * 3);
+        for (let i = 0; i < AN; i++) {
+            const rr = 1600 + Math.random() * 3600;
+            const aa = Math.random() * Math.PI * 2;
+            const hh = (Math.random() - 0.5) * 300;
+            ap[i * 3]     = (this.ringE1.x * Math.cos(aa) + this.ringE2.x * Math.sin(aa)) * rr + this.ringN.x * hh;
+            ap[i * 3 + 1] = (this.ringE1.y * Math.cos(aa) + this.ringE2.y * Math.sin(aa)) * rr + this.ringN.y * hh;
+            ap[i * 3 + 2] = (this.ringE1.z * Math.cos(aa) + this.ringE2.z * Math.sin(aa)) * rr + this.ringN.z * hh;
+        }
+        const ag = new THREE.BufferGeometry();
+        ag.setAttribute('position', new THREE.BufferAttribute(ap, 3));
+        this.belt = new THREE.Points(ag, new THREE.PointsMaterial({
+            color: 0xb8a888, size: 34, sizeAttenuation: true, fog: false,
+        }));
+        this.belt.frustumCulled = false;
+        this.scene.add(this.belt);
+        this.beltAng = 0;
+
+        // giantshine: the gas giant lights the player planet at night
+        this.giantLight = new THREE.DirectionalLight(0xd8b48a, 0);
+        this.scene.add(this.giantLight);
+
         this.scene.add(this.giantGroup);
         this.giantDir = new THREE.Vector3(0, 0.5, -1);
         this.orbitPhase = 1.2;
@@ -340,6 +371,8 @@ class Sky {
         this.orbitPhase = (this.orbitPhase + dt * Math.PI * 2 / 1800) % (Math.PI * 2);
         this.giant.rotation.y += dt * 0.03;
         for (const m of this.moons) m.ang += m.sp * dt;
+        this.beltAng += dt * 0.004;
+        this.giantLight.intensity = this.nightFactor * 0.45;
         const th = (this.time / 24) * Math.PI * 2 - Math.PI / 2;
         this.sunDir.set(Math.cos(th), Math.sin(th), 0.35).normalize();
         const elev = Math.max(0, this.sunDir.y);
@@ -364,8 +397,8 @@ class Sky {
         const skyCol = this._c.sky.clone().lerp(new THREE.Color(0xb06030), storm * 0.85);
         this.fog.color.copy(fogCol);
         this.scene.background.copy(skyCol);
-        const baseFar = 560 * (1 - storm * 0.78) * (1 - weather.hazeFactor * 0.35);
-        this.fog.near = 30 + storm * 6;
+        const baseFar = 900 * (1 - storm * 0.75) * (1 - weather.hazeFactor * 0.35);
+        this.fog.near = 40 + storm * 6;
         this.fog.far = Math.max(70, baseFar);
         this.fog.near = Math.min(this.fog.near, this.fog.far * 0.4);
 
@@ -375,16 +408,20 @@ class Sky {
     updateVisuals(camera) {
         this.dome.position.copy(camera.position);
         const ang = this.orbitPhase;
-        this.giantDir.set(Math.cos(ang) * 0.85, 0.42 + Math.sin(ang) * 0.3, -0.5).normalize();
-        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 1500);
+        this.giantDir.copy(this.ringE1).multiplyScalar(Math.cos(ang))
+            .addScaledVector(this.ringE2, Math.sin(ang)).normalize();
+        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, 8000);
+        this.giantLight.position.copy(this.giantDir).multiplyScalar(100);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
         }
 
         this.stars.position.copy(camera.position);
-        this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 2200);
+        this.belt.position.copy(camera.position);
+        this.belt.setRotationFromAxisAngle(this.ringN, this.beltAng);
+        this.sunDisc.position.copy(camera.position).addScaledVector(this.sunDir, 4000);
         this.sunDisc.lookAt(camera.position);
-        this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -2200);
+        this.moonDisc.position.copy(camera.position).addScaledVector(this.sunDir, -4000);
         this.moonDisc.lookAt(camera.position);
         const sunUp = this.sunDir.y > -0.05;
         const moonUp = this.sunDir.y < 0.05;

@@ -50,8 +50,11 @@ class SandFX {
                 const dist = 6 + Math.random() * 34;
                 const x = camera.position.x + Math.cos(ang) * dist - wind.x * 0.5;
                 const z = camera.position.z + Math.sin(ang) * dist - wind.z * 0.5;
-                const gy = this.terrain.height(x, z);
-                this.spawn(x, gy + 0.15 + Math.random() * 2.4, z,
+                const y0 = camera.position.y;
+                const len0 = Math.hypot(x, y0, z) || 1;
+                const gy = this.terrain.radiusAtXYZ(x, y0, z);
+                const lift = gy + 0.15 + Math.random() * 2.4;
+                this.spawn(x / len0 * lift, y0 / len0 * lift, z / len0 * lift,
                     wind.x * (0.5 + Math.random() * 0.5), 0.4 + Math.random(), wind.z * (0.5 + Math.random() * 0.5),
                     1.6 + Math.random() * 1.6);
             }
@@ -63,13 +66,19 @@ class SandFX {
             L[i] -= dt;
             if (L[i] <= 0) { p[i * 3 + 1] = -9999; continue; }
             const i3 = i * 3;
-            // light sand gravity + wind drag (stronger near the ground)
-            v[i3 + 1] -= 3.0 * dt;
-            const near = Math.max(0, 1 - p[i3 + 1] / 4);
+            // radial sand gravity (toward planet center) + wind drag
+            const il = 1 / (Math.hypot(p[i3], p[i3 + 1], p[i3 + 2]) || 1);
+            v[i3]     -= p[i3] * il * 3.0 * dt;
+            v[i3 + 1] -= p[i3 + 1] * il * 3.0 * dt;
+            v[i3 + 2] -= p[i3 + 2] * il * 3.0 * dt;
+            const alt = 1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]);
+            const near = Math.max(0, 1 - alt / 4);
             v[i3]     += wind.x * 2.5 * near * dt;
             v[i3 + 2] += wind.z * 2.5 * near * dt;
             p[i3] += v[i3] * dt; p[i3 + 1] += v[i3 + 1] * dt; p[i3 + 2] += v[i3 + 2] * dt;
-            if (p[i3 + 1] < this.terrain.height(p[i3], p[i3 + 2]) - 0.4) { L[i] = 0; p[i3 + 1] = -9999; }
+            if (1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]) < -0.4) {
+                L[i] = 0; p[i3 + 1] = -9999;
+            }
         }
         this.points.geometry.attributes.position.needsUpdate = true;
     }
