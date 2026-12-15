@@ -285,6 +285,19 @@ ok('polar night stays dark at noon',
    polarWinter ? 'elev=' + polarWinter.e.toFixed(2) + ' sunI=' + polarWinter.sunI.toFixed(2) +
                  ' hemi=' + polarWinter.hemi.toFixed(2) : 'no polar night found');
 
+// 8c) Ven's cratered moons rotate about their own axis (tidally locked)
+{
+    const camObj = { position: new THREE.Vector3() };
+    sky.moons[0].ang = 0.4;
+    sky.updateVisuals(camObj);
+    const r0 = sky.moons[0].mesh.rotation.y;
+    sky.moons[0].ang = 1.4;
+    sky.updateVisuals(camObj);
+    const r1 = sky.moons[0].mesh.rotation.y;
+    ok('Ven moons rotate about their own axis', Math.abs(r1 - r0) > 0.5,
+       'dRot=' + (r1 - r0).toFixed(2) + ' rad per 1 rad orbit');
+}
+
 // 9) asteroid belt rocks are included as eclipse occluders too
 let beltRockN = 0;
 for (const br of sky.beltRings) beltRockN += br.rocks ? br.rocks.length : 0;

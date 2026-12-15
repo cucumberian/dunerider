@@ -1267,6 +1267,10 @@ class Sky {
         this.giantLight.position.copy(this.giantDir).multiplyScalar(100);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
+            // tidally locked: one axial rotation per orbit (one face to Ven),
+            // so the cratered surface actually turns with the moon
+            if (m.rot0 === undefined) m.rot0 = Math.random() * Math.PI * 2;
+            m.mesh.rotation.y = Math.PI - m.ang + m.rot0;
         }
 
         this.stars.position.copy(cam);
