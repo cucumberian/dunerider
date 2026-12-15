@@ -7,6 +7,8 @@
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
     #scene { width: 100vw; height: 100vh; display: block;
              image-rendering: pixelated; image-rendering: crisp-edges; }
+    /* riding: no cursor over the scene; Esc menu / Tab planetarium bring it back */
+    body.riding, body.riding #scene { cursor: none; }
     .hud { position: fixed; font-family: 'Courier New', monospace; color: #ffe9c8;
            text-shadow: 2px 2px 0 #000; pointer-events: none; z-index: 5; }
     #topleft { top: 12px; left: 16px; }

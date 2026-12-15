@@ -11,12 +11,25 @@ window.addEventListener('load', () => {
         loading.style.display = 'none';
         start.style.display = 'flex';
         const tokens = location.hash.slice(1).split(',');
+        let riding = false;
+        // Hide the mouse cursor while actually riding; show it on the start
+        // screen, behind the Esc menu and in the Tab planetarium.
+        const syncCursor = () => {
+            const hide = riding && !game.paused && !game.planetarium;
+            document.body.classList.toggle('riding', hide);
+        };
         const begin = () => {
             start.style.display = 'none';
             game.start();
+            riding = true;
+            syncCursor();
             window.removeEventListener('keydown', begin);
             start.removeEventListener('click', begin);
         };
+        setInterval(syncCursor, 60);
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Escape' || e.code === 'Tab') setTimeout(syncCursor, 0);
+        });
         start.addEventListener('click', begin);
         window.addEventListener('keydown', begin);
         if (tokens.includes('auto') || tokens.includes('drive') || tokens.includes('cine') || tokens.includes('nn')) begin();
