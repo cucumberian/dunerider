@@ -36,6 +36,10 @@ class Game {
         this._mu = new THREE.Vector3(); this._md = new THREE.Vector3();
         this.planetarium = false;
         this._pStars = null;
+        this._planHits = [];
+        this._planHover = null;
+        this.planView = { zoom: 1, panX: 0, panY: 0 };
+        this._planDrag = null;
         this._bindMouse();
     }
 
@@ -155,6 +159,74 @@ class Game {
                 this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.012, 2.5, 30);
             }
         }, { passive: true });
+        // planetarium: hover dossiers, wheel zoom, drag panning
+        const pcv = document.getElementById('planetarium');
+        if (pcv) {
+            const toCanvas = (e) => {
+                const r = pcv.getBoundingClientRect();
+                return [(e.clientX - r.left) * pcv.width / r.width,
+                        (e.clientY - r.top) * pcv.height / r.height];
+            };
+            pcv.addEventListener('mousemove', (e) => {
+                if (!this.planetarium || this._planDrag) return;
+                const [x, y] = toCanvas(e);
+                let hit = null, best = 1e9;
+                for (const h of this._planHits) {
+                    const dd = Math.hypot(x - h.x, y - h.y);
+                    const lim = Math.max(h.r + 8, 15);
+                    if (dd < lim && dd < best) { best = dd; hit = h.key; }
+                }
+                if (hit !== this._planHover) { this._planHover = hit; this._drawPlanetarium(); }
+            });
+            pcv.addEventListener('mouseleave', () => {
+                if (!this._planDrag && this._planHover) {
+                    this._planHover = null; this._drawPlanetarium();
+                }
+            });
+            pcv.addEventListener('mousedown', (e) => {
+                if (!this.planetarium || e.button !== 0) return;
+                const r = pcv.getBoundingClientRect();
+                this._planDrag = {
+                    x: e.clientX, y: e.clientY,
+                    panX: this.planView.panX, panY: this.planView.panY,
+                    sx: pcv.width / r.width, sy: pcv.height / r.height,
+                };
+                pcv.style.cursor = 'grabbing';
+                e.preventDefault();
+            });
+            window.addEventListener('mousemove', (e) => {
+                const d = this._planDrag;
+                if (!d || !this.planetarium) return;
+                this.planView.panX = d.panX + (e.clientX - d.x) * d.sx;
+                this.planView.panY = d.panY + (e.clientY - d.y) * d.sy;
+                this._drawPlanetarium();
+            });
+            window.addEventListener('mouseup', () => {
+                if (this._planDrag) { this._planDrag = null; pcv.style.cursor = 'grab'; }
+            });
+            pcv.addEventListener('wheel', (e) => {
+                if (!this.planetarium) return;
+                e.preventDefault();
+                const [mx, my] = toCanvas(e);
+                const L = this._planLayout(pcv.width, pcv.height);
+                const v = this.planView;
+                const nz = THREE.MathUtils.clamp(v.zoom * Math.exp(-e.deltaY * 0.0012), 0.55, 9);
+                const bx = L.cx0 + (mx - v.panX - L.cx0) / v.zoom;
+                const by = L.cy0 + (my - v.panY - L.cy0) / v.zoom;
+                v.panX = mx - L.cx0 - (bx - L.cx0) * nz;
+                v.panY = my - L.cy0 - (by - L.cy0) * nz;
+                v.zoom = nz;
+                this._drawPlanetarium();
+            }, { passive: false });
+            pcv.addEventListener('dblclick', () => {
+                if (!this.planetarium) return;
+                this.planView.zoom = 1; this.planView.panX = 0; this.planView.panY = 0;
+                this._drawPlanetarium();
+            });
+        }
+        window.addEventListener('resize', () => {
+            if (this.planetarium) { this._resizePlanetarium(); this._drawPlanetarium(); }
+        });
     }
 
     _bindInput() {
@@ -431,12 +503,30 @@ class Game {
         this.camera.lookAt(cl);
     }
 
+    _resizePlanetarium() {
+        const cv = document.getElementById('planetarium');
+        if (!cv) return;
+        const w = Math.max(320, Math.floor(window.innerWidth));
+        const h = Math.max(240, Math.floor(window.innerHeight));
+        if (cv.width !== w || cv.height !== h) {
+            cv.width = w; cv.height = h;
+            this._pStars = null;             // regenerate star positions for new size
+        }
+    }
+
     _togglePlanetarium(force) {
         const cv = document.getElementById('planetarium');
         if (!cv) return;
         this.planetarium = force === undefined ? !this.planetarium : !!force;
+        this._planHover = null;
+        this._planDrag = null;
         cv.style.display = this.planetarium ? 'block' : 'none';
-        if (this.planetarium) this._drawPlanetarium();
+        if (this.planetarium) {
+            this._resizePlanetarium();
+            this.planView.zoom = 1; this.planView.panX = 0; this.planView.panY = 0;
+            cv.style.cursor = 'grab';
+            this._drawPlanetarium();
+        }
     }
 
     _ptext(ctx, txt, x, y, col, align) {
@@ -451,8 +541,126 @@ class Game {
         ctx.textBaseline = 'alphabetic';
     }
 
-    // Tab: top-down planetarium of the solar system — orbit circles, current
-    // planet positions and relative body sizes (plus a size legend).
+    _pwrap(ctx, text, x, y, maxW, lineH, col, yMax) {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = col || '#e6ecf8';
+        const words = String(text).split(' ');
+        let line = '';
+        for (const w of words) {
+            const test = line ? line + ' ' + w : w;
+            if (line && ctx.measureText(test).width > maxW) {
+                ctx.fillText(line, x, y); y += lineH;
+                if (yMax && y > yMax) return y;
+                line = w;
+            } else line = test;
+        }
+        if (line) { ctx.fillText(line, x, y); y += lineH; }
+        return y;
+    }
+
+    _planetariumInfo(key) {
+        const sky = this.sky;
+        const dE1 = sky.GS_ORBIT * Math.cos(sky.yearPhase) + sky.DUNE_ORBIT * Math.cos(sky.orbitPhase);
+        const dE2 = sky.GS_ORBIT * Math.sin(sky.yearPhase) + sky.DUNE_ORBIT * Math.sin(sky.orbitPhase);
+        const fmtT = (sec) => sec >= 3600 ? (sec / 3600).toFixed(1) + ' ч' : (sec / 60).toFixed(1) + ' мин';
+        if (key === 'sun') {
+            return {
+                name: 'Канопус (Альфа Киля)',
+                type: 'Жёлто-белый сверхгигант F0 · центр системы',
+                fields: [
+                    ['РАДИУС / ДИАМЕТР', sky.SUN_RADIUS + ' / ' + (sky.SUN_RADIUS * 2) + ' ед. (в модели)'],
+                    ['РАССТОЯНИЕ ДО ДЮНЫ', sky._duneDist.toFixed(0) + ' ед.'],
+                    ['ПЕРИОД', '— (неподвижен относительно звёзд)'],
+                    ['ТЕМПЕРАТУРА', '≈ 7400 K / 5500 °C (поверхность)'],
+                    ['СОСТАВ', 'Водород ~74%, гелий ~25%, металлы ~1%.'],
+                ],
+                desc: 'Канопус (Альфа Киля) — ярчайшая звезда созвездия Киля и вторая по яркости на ночном небе. Настоящий сверхгигант поглотил бы систему Дюны, поэтому его радиус в модели условно уменьшен; газовый гигант Вен обращается вокруг Канопуса.',
+            };
+        }
+        if (key === 'dune') {
+            return {
+                name: 'Арракис (Дюна)',
+                type: 'Пустынный мир · спутник Вена',
+                fields: [
+                    ['РАДИУС / ДИАМЕТР', sky.DUNE_R + ' / ' + (sky.DUNE_R * 2) + ' ед.'],
+                    ['ОРБИТА', 'вокруг Вена, ' + sky.DUNE_ORBIT + ' ед.'],
+                    ['ПЕРИОД', fmtT(sky.T_DUNE)],
+                    ['РАССТОЯНИЕ ДО СОЛНЦА', sky._duneDist.toFixed(0) + ' ед.'],
+                    ['ТЕМПЕРАТУРА', '+58 °C днём / −20 °C ночью'],
+                    ['АТМОСФЕРА', 'N₂ 78%, O₂ 21%, Ar и CO₂ 1%, следы пряности.'],
+                    ['ЛУНЫ', 'Креллн (пятна — мышь-кенгуру) и Арвон (рельеф кулака).'],
+                ],
+                desc: 'Единственный во Вселенной источник Пряности. Игрок находится здесь; орбита Дюны лежит в одной плоскости с лунами и поясом астероидов Вена.',
+            };
+        }
+        const pl = sky.planets.find(p => p.name === key);
+        if (!pl) return null;
+        const giant = pl.giant;
+        const r = pl.r;
+        const ang = giant ? sky.yearPhase : pl.ang;
+        const qx = pl.a * Math.cos(ang), qy = pl.a * Math.sin(ang);
+        const distDune = Math.hypot(qx - dE1, qy - dE2);
+        const per = 2 * Math.PI / pl.sp;
+        const LORE = {
+            'Себан': {
+                type: 'Раскалённая планета внутреннего кольца',
+                temp: '+480 °C днём / +320 °C ночью',
+                atm: 'Разреженная: CO₂ 70%, пары металлов 25%, SO₂ 5%.',
+                desc: 'Непригодна для жизни: базальтовая кора и океаны магмы на дневной стороне.',
+            },
+            'Менарис': {
+                type: 'Планета с плотной углекислотной атмосферой',
+                temp: '+190 °C (парниковый эффект)',
+                atm: 'CO₂ 96%, N₂ 3%, SO₂ 1%; давление ≈ 40 атм, облака серной кислоты.',
+                desc: 'Плотная жёлтая дымка полностью скрывает поверхность.',
+            },
+            'Экстарис': {
+                type: 'Небольшой газовый гигант внешнего кольца',
+                temp: '−145 °C (верх облаков)',
+                atm: 'H₂ 89%, He 10%, CH₄ и NH₃ 1%.',
+                desc: 'Бирюзовые полосы облаков; вокруг — тонкое кольцо.',
+            },
+            'Вен': {
+                type: 'Огромный газовый гигант',
+                temp: '−170 °C (верх облаков)',
+                atm: 'H₂ 90%, He 9%, CH₄ и NH₃ 1%.',
+                desc: 'Огромный газовый гигант: в 10 раз больше Дюны. Вокруг Вена обращаются Арракис (Дюна), четыре луны размером с Дюну и пояс астероидов.',
+            },
+            'Ревона': {
+                type: 'Маленькая ледяная планета на окраине системы',
+                temp: '−225 °C',
+                atm: 'Разреженная: N₂ 60%, CH₄ 35%, CO 5%.',
+                desc: 'Крайняя планета системы; поверхность — водяной и метановый лёд.',
+            },
+        };
+        const lo = LORE[pl.name] || {};
+        return {
+            name: pl.name,
+            type: lo.type || 'Планета',
+            fields: [
+                ['РАДИУС / ДИАМЕТР', r + ' / ' + (r * 2) + ' ед.'],
+                ['ОРБИТА ОТ СОЛНЦА', pl.a + ' ед.'],
+                ['РАССТОЯНИЕ ДО ДЮНЫ', distDune.toFixed(0) + ' ед.'],
+                ['ПЕРИОД ОБРАЩЕНИЯ', fmtT(per)],
+                ['ТЕМПЕРАТУРА', lo.temp || '—'],
+                ['АТМОСФЕРА', lo.atm || '—'],
+            ],
+            desc: lo.desc || '',
+        };
+    }
+
+    _planLayout(W, H) {
+        const panelW = Math.min(340, Math.max(250, W * 0.27));
+        const px0 = W - panelW - 32;
+        const cx0 = (px0 - 16) * 0.5;
+        const cy0 = H * 0.54;
+        const Rmax = Math.max(70, Math.min((px0 - 16) * 0.42, H * 0.40));
+        return { panelW, px0, cx0, cy0, Rmax };
+    }
+
+    // Tab: full-screen top-down planetarium — orbit circles, live positions,
+    // true relative sizes, hover dossiers, wheel zoom and drag panning.
     _drawPlanetarium() {
         const cv = document.getElementById('planetarium');
         if (!cv) return;
@@ -463,24 +671,30 @@ class Game {
         ctx.imageSmoothingEnabled = false;
         ctx.fillStyle = '#04060e';
         ctx.fillRect(0, 0, W, H);
+        this._planHits = [];
+        const hits = this._planHits;
+        const hover = this._planHover;
 
-        // deterministic starfield
-        if (!this._pStars) {
+        // deterministic starfield (rebuilt for the current canvas size)
+        if (!this._pStars || this._pStarsW !== W || this._pStarsH !== H) {
             const nz = new Noise(4242);
             this._pStars = [];
-            for (let i = 0; i < 160; i++)
-                this._pStars.push([nz._hash(i, 3) * W, nz._hash(i, 9) * H, 0.12 + nz._hash(i, 17) * 0.4]);
+            for (let i = 0; i < 220; i++)
+                this._pStars.push([nz._hash(i, 3) * W, nz._hash(i, 9) * H, 0.10 + nz._hash(i, 17) * 0.42]);
+            this._pStarsW = W; this._pStarsH = H;
         }
         for (const st of this._pStars) {
             ctx.fillStyle = 'rgba(200,215,255,' + st[2].toFixed(2) + ')';
             ctx.fillRect(st[0] | 0, st[1] | 0, 1, 1);
         }
 
-        const cx = W * 0.34, cy = H * 0.54;
-        const maxA = 35000;
-        const Rmax = Math.min(W * 0.30, H * 0.41);
-        const kOrb = Rmax / maxA;
-        const kBody = kOrb * 1.6;        // discs in true relative sizes, enlarged vs orbits
+        const L = this._planLayout(W, H);
+        const v = this.planView;
+        const cx = L.cx0 + v.panX, cy = L.cy0 + v.panY;
+        const maxA = Math.max(...sky.planets.map(p => p.a));
+        const zoom = v.zoom;
+        const kOrb = (L.Rmax / maxA) * zoom;
+        const kBody = kOrb * 1.6;      // discs in true relative sizes (enlarged vs orbits)
         const P = (a, ang) => [cx + Math.cos(ang) * a * kOrb, cy - Math.sin(ang) * a * kOrb];
         const colors = { 'Себан': '#ffb43c', 'Менарис': '#e8d8a8', 'Экстарис': '#9fd8c8',
                          'Вен': '#d8b48a', 'Ревона': '#eaf7ff', 'Арракис': '#d9a13a' };
@@ -488,24 +702,29 @@ class Game {
         // orbit circles
         ctx.lineWidth = 1;
         for (const p of sky.planets) {
-            ctx.strokeStyle = p.giant ? 'rgba(216,180,138,0.45)' : 'rgba(150,170,200,0.32)';
+            ctx.strokeStyle = p.giant ? 'rgba(216,180,138,0.45)' : 'rgba(150,170,200,0.34)';
             ctx.beginPath(); ctx.arc(cx, cy, p.a * kOrb, 0, Math.PI * 2); ctx.stroke();
         }
 
-        // the Sun (glow + core)
+        // Canopus: glow + core
         const sunR = Math.max(3, sky.SUN_RADIUS * kBody);
         const gg = ctx.createRadialGradient(cx, cy, 0, cx, cy, sunR * 8 + 18);
-        gg.addColorStop(0, 'rgba(255,244,190,0.95)');
-        gg.addColorStop(0.25, 'rgba(255,200,90,0.5)');
-        gg.addColorStop(1, 'rgba(255,140,40,0)');
+        gg.addColorStop(0, 'rgba(255,248,214,0.96)');
+        gg.addColorStop(0.25, 'rgba(255,224,130,0.55)');
+        gg.addColorStop(1, 'rgba(255,160,60,0)');
         ctx.fillStyle = gg;
         ctx.beginPath(); ctx.arc(cx, cy, sunR * 8 + 18, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#fff2b0';
+        ctx.fillStyle = '#fff4c4';
         ctx.beginPath(); ctx.arc(cx, cy, sunR, 0, Math.PI * 2); ctx.fill();
+        hits.push({ key: 'sun', x: cx, y: cy, r: Math.max(sunR, 8) });
+        if (hover === 'sun') {
+            ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(cx, cy, sunR + 8, 0, Math.PI * 2); ctx.stroke();
+        }
 
         // bodies: heliocentric angles (giant = yearPhase, planets = pl.ang)
         const list = sky.planets.map(p => ({
-            name: p.name, a: p.a, r: p.giant ? 3400 : p.r,
+            name: p.name, a: p.a, r: p.r,
             ang: p.giant ? sky.yearPhase : p.ang, giant: !!p.giant,
         }));
         for (const b of list) {
@@ -515,23 +734,33 @@ class Game {
             ctx.strokeStyle = 'rgba(0,0,0,0.65)';
             ctx.lineWidth = 1;
             ctx.beginPath(); ctx.arc(pos[0], pos[1], rpx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            hits.push({ key: b.name, x: pos[0], y: pos[1], r: Math.max(rpx, 6) });
+            if (hover === b.name) {
+                ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(pos[0], pos[1], rpx + 7, 0, Math.PI * 2); ctx.stroke();
+            }
             const ux = Math.cos(b.ang), uy = -Math.sin(b.ang);
             this._ptext(ctx, b.name, pos[0] + ux * (rpx + 10), pos[1] + uy * (rpx + 10),
                         b.name === 'Вен' ? '#ffd9a8' : '#dfe8ff', ux >= 0 ? 'left' : 'right');
             if (b.giant) {
-                // Arrakis / Dune orbits Ven; draw its orbit and current position
+                // Arrakis / Dune orbits Ven
                 const dOrbR = sky.DUNE_ORBIT * kOrb;
                 ctx.save();
-                ctx.strokeStyle = 'rgba(217,161,58,0.5)';
+                ctx.strokeStyle = 'rgba(217,161,58,0.55)';
                 ctx.setLineDash([4, 4]);
                 ctx.beginPath(); ctx.arc(pos[0], pos[1], dOrbR, 0, Math.PI * 2); ctx.stroke();
                 ctx.restore();
                 const dpos = [pos[0] + Math.cos(sky.orbitPhase) * dOrbR,
                               pos[1] - Math.sin(sky.orbitPhase) * dOrbR];
-                const dR = Math.max(3, 2600 * kBody);
+                const dR = Math.max(3, sky.DUNE_R * kBody);
                 ctx.fillStyle = colors['Арракис'];
                 ctx.strokeStyle = 'rgba(0,0,0,0.7)';
                 ctx.beginPath(); ctx.arc(dpos[0], dpos[1], dR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                hits.push({ key: 'dune', x: dpos[0], y: dpos[1], r: Math.max(dR, 6) });
+                if (hover === 'dune') {
+                    ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(dpos[0], dpos[1], dR + 7, 0, Math.PI * 2); ctx.stroke();
+                }
                 const dx = Math.cos(sky.orbitPhase), dy = -Math.sin(sky.orbitPhase);
                 this._ptext(ctx, 'Арракис (Дюна)', dpos[0] + dx * (dR + 10), dpos[1] + dy * (dR + 10),
                             '#ffe2a8', dx >= 0 ? 'left' : 'right');
@@ -540,47 +769,82 @@ class Game {
 
         // header
         ctx.textAlign = 'left';
-        ctx.font = 'bold 24px monospace';
+        const tSize = Math.min(26, Math.max(18, W * 0.021));
+        ctx.font = 'bold ' + tSize.toFixed(0) + 'px monospace';
         ctx.fillStyle = '#ffd070';
-        ctx.fillText('ПЛАНЕТАРИЙ · ВИД СВЕРХУ', 24, 38);
+        ctx.fillText('ПЛАНЕТАРИЙ · СИСТЕМА КАНОПУСА', 24, 38);
         ctx.font = '14px monospace';
         ctx.fillStyle = '#b8c4da';
-        ctx.fillText('Солнце в центре · орбиты в линейном масштабе · диски ×1.6', 24, 60);
-        ctx.font = 'bold 14px monospace';
-        ctx.fillStyle = '#ffe9c8';
-        ctx.fillText('TAB — закрыть', 24, H - 22);
+        ctx.fillText('вид сверху · колесо — зум · ЛКМ — панорама', 24, 60);
+        ctx.fillText('двойной клик — сброс · TAB — закрыть', 24, 78);
 
-        // right panel: body sizes in one common scale
-        const px0 = W * 0.70, py0 = 106;
-        ctx.fillStyle = 'rgba(18,24,40,0.86)';
+        // right panel: hovered body dossier, or the size legend
+        const px0 = L.px0, panelW = L.panelW, py0 = Math.max(132, 110 + tSize);
+        ctx.fillStyle = 'rgba(18,24,40,0.90)';
         ctx.strokeStyle = '#40506a';
         ctx.lineWidth = 1;
-        ctx.fillRect(px0 - 18, py0 - 36, W - px0 - 12, H - py0 - 26);
-        ctx.strokeRect(px0 - 18, py0 - 36, W - px0 - 12, H - py0 - 26);
+        ctx.fillRect(px0 - 16, py0 - 36, panelW + 16, H - py0 - 22);
+        ctx.strokeRect(px0 - 16, py0 - 36, panelW + 16, H - py0 - 22);
         ctx.textAlign = 'left';
-        ctx.font = 'bold 16px monospace';
-        ctx.fillStyle = '#ffd070';
-        ctx.fillText('РАЗМЕРЫ ТЕЛ', px0, py0 - 10);
-        ctx.font = '13px monospace';
-        const rows = [
-            ['Солнце', 220, '#fff2b0'], ['Себан', 150, colors['Себан']],
-            ['Менарис', 210, colors['Менарис']], ['Экстарис', 115, colors['Экстарис']],
-            ['Вен', 3400, colors['Вен']], ['Арракис', 2600, colors['Арракис']],
-            ['Ревона', 95, colors['Ревона']],
-        ];
-        const kLeg = 38 / 3400;
-        let ry = py0 + 34;
-        for (const [nm, rad, col] of rows) {
-            const rr = Math.max(2.5, rad * kLeg);
-            ctx.fillStyle = col; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-            ctx.beginPath(); ctx.arc(px0 + 44, ry - 4, rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-            ctx.fillStyle = '#e6ecf8';
-            ctx.fillText(nm + '  r=' + rad, px0 + 94, ry);
-            ry += Math.max(28, rr * 2 + 16);
+        const info = hover ? this._planetariumInfo(hover) : null;
+        const wrapW = panelW - 14;
+        if (info) {
+            ctx.font = 'bold 16px monospace';
+            ctx.fillStyle = '#ffd070';
+            ctx.fillText(info.name.toUpperCase(), px0, py0 - 10);
+            let y = py0 + 14;
+            ctx.font = '13px monospace';
+            y = this._pwrap(ctx, info.type, px0, y, wrapW, 16, '#ffd9a8', H - 30) + 8;
+            for (const [label, val] of info.fields) {
+                if (y > H - 46) break;
+                ctx.font = '11px monospace';
+                ctx.fillStyle = '#8fa4c4';
+                ctx.fillText(label, px0, y);
+                y += 15;
+                ctx.font = '13px monospace';
+                y = this._pwrap(ctx, val, px0 + 6, y, wrapW - 6, 16, '#e6ecf8', H - 30) + 5;
+            }
+            if (y < H - 70) {
+                ctx.font = 'bold 11px monospace';
+                ctx.fillStyle = '#ffd070';
+                ctx.fillText('ОСОБЕННОСТИ', px0, y + 4);
+                y += 19;
+                ctx.font = '13px monospace';
+                this._pwrap(ctx, info.desc, px0, y, wrapW, 16, '#c8d4e8', H - 30);
+            }
+        } else {
+            ctx.font = 'bold 16px monospace';
+            ctx.fillStyle = '#ffd070';
+            ctx.fillText('РАЗМЕРЫ ТЕЛ', px0, py0 - 10);
+            const rows = [['Канопус', sky.SUN_RADIUS, '#fff4c4']];
+            for (const nm of ['Себан', 'Менарис', 'Экстарис', 'Вен']) {
+                const p = sky.planets.find(q => q.name === nm);
+                if (p) rows.push([nm, p.r, colors[nm]]);
+            }
+            rows.push(['Арракис', sky.DUNE_R, colors['Арракис']]);
+            const rv = sky.planets.find(q => q.name === 'Ревона');
+            if (rv) rows.push(['Ревона', rv.r, colors['Ревона']]);
+            ctx.font = '13px monospace';
+            const kLeg = 36 / sky.GIANT_R;
+            const discX = px0 + 36;
+            const textX = px0 + 84;
+            let ry = py0 + 34;
+            for (const [nm, rad, col] of rows) {
+                const rr = Math.max(2.5, rad * kLeg);
+                ctx.fillStyle = col; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+                ctx.beginPath(); ctx.arc(discX, ry - 4, rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                ctx.fillStyle = '#e6ecf8';
+                ctx.fillText(nm + '  r=' + rad, textX, ry);
+                ry += Math.max(28, rr * 2 + 14);
+            }
+            ctx.fillStyle = '#9fb0c8';
+            ctx.font = '12px monospace';
+            ctx.fillText('диски в панели — в одном масштабе', px0, H - 56);
+            ctx.fillText('наведите на тело на карте', px0, H - 40);
         }
         ctx.fillStyle = '#9fb0c8';
-        ctx.font = '12px monospace';
-        ctx.fillText('диски в панели — в одном масштабе', px0, H - 54);
+        ctx.font = '13px monospace';
+        ctx.fillText('зум ×' + zoom.toFixed(1), 24, H - 24);
     }
 
     _landmarks() {

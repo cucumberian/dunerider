@@ -359,20 +359,22 @@ class Sky {
         // in scene units and seconds. Pick ONE reference orbit (Dune around the
         // giant) and every satellite / belt radius gets its real orbital speed
         // from it instead of an arbitrary per-body constant.
-        this.GS_ORBIT = 20000;     // giant -> sun
-        this.DUNE_ORBIT = 10000;   // Dune -> giant: clears giant R=3400 + Dune R=2600,
-                                   // the giant's moons and the belt, while the giant still fills the sky
+        // Canopus system scale: the giant Ven is 10x Dune's radius, the
+        // inner planets are Dune-sized, and Ven's moons are Dune-sized too.
+        this.GS_ORBIT = 130000;    // giant -> star (Canopus)
+        this.DUNE_ORBIT = 57200;   // Dune -> giant (2.2 x Ven radius: close & dramatic)
+        this.GIANT_R = 26000;      // Ven radius (10 x Dune)
         this.T_DUNE = 1150;        // Dune's orbital period around the giant, s
-        this.T_GIANT = 9000;       // giant's year around the sun, s
+        this.T_GIANT = 9000;       // giant's year around the star, s
         this.MU_GIANT = 4 * Math.PI * Math.PI * Math.pow(this.DUNE_ORBIT, 3) / (this.T_DUNE * this.T_DUNE);
         this.ORBIT_K = 2 * Math.PI * Math.pow(this.DUNE_ORBIT, 1.5) / this.T_DUNE;
         // one mu per parent: the sun's mu comes from the giant's year, and it
         // sets the periods of every other planet around the sun
         this.MU_SUN = 4 * Math.PI * Math.PI * Math.pow(this.GS_ORBIT, 3) / (this.T_GIANT * this.T_GIANT);
         this.DUNE_R = 2600;         // Dune's body radius (matches Planet.R)
-        this.SKY_SCALE = 0.28;      // uniform scale of the whole sky (distances AND radii):
+        this.SKY_SCALE = 0.04;      // uniform scale of the whole sky (distances AND radii):
                                     // angular sizes and eclipse geometry stay true
-        this.SUN_RADIUS = 220;      // physical sun radius (≈0.6° from Dune)
+        this.SUN_RADIUS = 1500;     // Canopus physical radius (keeps ~0.5-1.2° from Dune)
         this.eclipse = 1;           // fraction of the sun visible at the rider (1 = clear)
 
         this.sun = new THREE.DirectionalLight(0xffe8c0, 1.0);
@@ -446,7 +448,7 @@ class Sky {
             fragmentShader: GIANT_FRAG,
             fog: false,
         });
-        this.giant = new THREE.Mesh(new THREE.SphereGeometry(3400, 18, 12), this.giantMat);
+        this.giant = new THREE.Mesh(new THREE.SphereGeometry(this.GIANT_R, 18, 12), this.giantMat);
         this.giant.frustumCulled = false;
         this.giantGroup.add(this.giant);
 
@@ -465,10 +467,10 @@ class Sky {
         // Kepler's third law around the giant, tied to Dune's own orbit
         const KEPLER_K = this.ORBIT_K;
         const mdefs = [
-            { r: 80,  orb: 4820, col: 0xd8c8a8 },
-            { r: 55,  orb: 5100, col: 0xb8a890 },
-            { r: 110, orb: 5350, col: 0xc8b090 },
-            { r: 45,  orb: 4600, col: 0xa89878 },
+            { r: 2400, orb: 32000, col: 0xd8c8a8 },   // moons are Dune-sized
+            { r: 2000, orb: 38000, col: 0xb8a890 },
+            { r: 2600, orb: 44000, col: 0xc8b090 },
+            { r: 1900, orb: 50000, col: 0xa89878 },
         ];
         // canvas texture for a moon: base colour, noise mottling and a set of
         // meteor craters (dark bowl + light rim)
@@ -560,9 +562,11 @@ class Sky {
         this.beltMat = beltMat;
         // radii stay inside Dune's orbit (5900): a ring plane that reaches the
         // camera draws a giant dark band across the ground
+        // the belt sits OUTSIDE Dune's orbit (Dune 57200, moons of Dune reach
+        // ~64425, belt 73400..86700) so it never crosses Dune or its moons
         const beltRings = [
-            { n: 70, r: 4680 }, { n: 64, r: 4900 },
-            { n: 58, r: 5120 }, { n: 50, r: 5330 },
+            { n: 70, r: 78500 }, { n: 64, r: 79500 },
+            { n: 58, r: 80500 }, { n: 50, r: 81500 },
         ];
         const beltPal = [
             [0.72, 0.66, 0.55], [0.55, 0.48, 0.40], [0.82, 0.76, 0.64],
@@ -579,7 +583,7 @@ class Sky {
                 // enough polygons to read as a rock, not a crystal: icosahedron
                 // detail 1 (80 tris) for small ones, detail 2 (320) for the big
                 // ones; the 8/20-face shapes looked like tetrahedra
-                const size = 4 + Math.pow(Math.random(), 1.8) * 42;
+                const size = (4 + Math.pow(Math.random(), 1.8) * 42) * 6.2;
                 const g = new THREE.IcosahedronGeometry(size, size > 16 ? 2 : 1);
                 const p = g.attributes.position;
                 const sx = rnd(0.82, 1.18), sy = rnd(0.78, 1.14), sz = rnd(0.82, 1.18);
@@ -604,7 +608,7 @@ class Sky {
                 // orbit position inside the ring (slight eccentricity + height)
                 const aa = Math.random() * Math.PI * 2;
                 const rr = rd.r * (0.94 + Math.random() * 0.12);
-                const hh = (Math.random() - 0.5) * 300;
+                const hh = (Math.random() - 0.5) * 300 * 6.2;
                 const cx = Math.cos(aa) * rr, cy = hh, cz = Math.sin(aa) * rr;
                 m4.makeRotationY(Math.random() * 6.28);
                 m4.setPosition(cx, cy, cz);
@@ -705,11 +709,11 @@ class Sky {
         // (4, small gas giant), Вен (5, the huge gas giant rendered by
         // _buildGiant at GS_ORBIT), Ревона (6, icy edge).
         const pdefs = [
-            { name: 'Себан',    a: 4200,  r: 150, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
-            { name: 'Менарис',  a: 5600,  r: 210, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
-            { name: 'Экстарис', a: 7000,  r: 115, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
-            { name: 'Вен',      a: this.GS_ORBIT, r: 0, giant: true },
-            { name: 'Ревона',   a: 35000, r: 95,  colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
+            { name: 'Себан',    a: 28000,  r: 2400, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
+            { name: 'Менарис',  a: 42000,  r: 2700, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
+            { name: 'Экстарис', a: 54000,  r: 6000, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
+            { name: 'Вен',      a: this.GS_ORBIT, r: this.GIANT_R, giant: true },
+            { name: 'Ревона',   a: 245000, r: 1800, colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
         ];
         this.planets = [];
         for (const d of pdefs) {
@@ -825,8 +829,8 @@ class Sky {
         };
 
         const md = [
-            { name: 'Креллн', orb: 14000, r: 225, hex: 0xc4b8a4, seed: 911, phase: 0.8, spin: 0.035, draw: drawKrelln },
-            { name: 'Арвон',  orb: 21000, r: 180, hex: 0xb6aa96, seed: 912, phase: 3.5, spin: -0.028, draw: drawArvon },
+            { name: 'Креллн', orb: 4800, r: 225, hex: 0xc4b8a4, seed: 911, phase: 0.8, spin: 0.035, draw: drawKrelln },
+            { name: 'Арвон',  orb: 7000, r: 180, hex: 0xb6aa96, seed: 912, phase: 3.5, spin: -0.028, draw: drawArvon },
         ];
         this.duneMoons = md.map((d) => {
             const mat = new THREE.ShaderMaterial({
@@ -865,7 +869,7 @@ class Sky {
             this._shadowBodies.push(b);
             return b;
         };
-        this._bodyGiant = addShadowBody(3400);
+        this._bodyGiant = addShadowBody(this.GIANT_R);
         for (const pl of this.planets) if (!pl.giant) pl.body = addShadowBody(pl.r);
         for (const m of this.moons) m.body = addShadowBody(m.mesh.geometry.parameters.radius);
         for (const m of this.duneMoons) m.body = addShadowBody(m.r);

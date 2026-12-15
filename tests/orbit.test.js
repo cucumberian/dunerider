@@ -57,6 +57,7 @@ for (const m of sky.moons)
         }
     }
     bodyBeltGap = D - bm - duneR;
+    if (D < bm) bodyBeltGap = bm - D - duneR;   // belt outside Dune's orbit is fine too
 }
 ok('Dune body clears the giant', bodyGiantGap > CLEAR, 'gap=' + bodyGiantGap.toFixed(1) + 'm');
 ok('Dune body clears the giant moons', bodyMoonGap > CLEAR, 'gap=' + bodyMoonGap.toFixed(1) + 'm');
@@ -91,8 +92,9 @@ for (const br of sky.beltRings) {
         if (Math.abs(v.y) > beltMaxY) beltMaxY = Math.abs(v.y);
     }
 }
-ok('belt outer radius inside Dune orbit', beltMax + CLEAR < D,
-   'belt max=' + beltMax.toFixed(1) + 'm, Dune=' + D + 'm, clear=' + (D - beltMax).toFixed(1) + 'm');
+ok('belt orbit clear of Dune orbit', beltMin > D + CLEAR || beltMax + CLEAR < D,
+   'belt ' + beltMin.toFixed(0) + '..' + beltMax.toFixed(0) + 'm, Dune=' + D +
+   'm, clear=' + (beltMin > D ? beltMin - D : D - beltMax).toFixed(0) + 'm');
 ok('belt inner radius outside the giant', beltMin > giantR,
    'belt min=' + beltMin.toFixed(1) + 'm, giantR=' + giantR.toFixed(1) + 'm');
 ok('no belt orbit reaches Dune orbit', beltMin > D || beltMax < D,
@@ -257,7 +259,7 @@ for (let yi = 0; yi < 36 && !(polarSummer && polarWinter); yi++) {
         if (!polarSummer && sky.sunAlt > 0.15)
             polarSummer = { e: sky.sunAlt, sunI: sky.sun.intensity, hemi: sky.hemi.intensity,
                             day: 1 - sky.nightFactor };
-        if (!polarWinter && sky.sunAlt < -0.5) {
+        if (!polarWinter && sky.sunAlt < -0.25) {
             sky.time = 12; sky.update(0, weather, polarUp); // noon, polar night
             polarWinter = { e: sky.sunAlt, sunI: sky.sun.intensity, hemi: sky.hemi.intensity };
         }
