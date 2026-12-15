@@ -10,7 +10,7 @@ const CFG = {
     WIND_MAX: 0.3,       // aeolian layer cap: wind never flattens the relief     // max wheel-track depth (no giant pits)      // max sand deformation in meters
 
     // physics
-    G: 6.4,              // reduced gravity of Arrakis
+    G: 7.68,             // reduced gravity of Arrakis (+20% from 6.4)
     MASS: 140,
     WHEELBASE: 2.2,
     WHEEL_R: 0.5,

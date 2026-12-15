@@ -62,6 +62,8 @@ class Bike {
         this._airN = new THREE.Vector3();
         this._airHd = new THREE.Vector3();
         this._airSide = new THREE.Vector3();
+        this._airPitchTarget = 0;
+        this._airProx = 0;
         this._slopeF = 0;
         this._slopeR = 0;
         this.weightShift = 0;   // rider C.o.G. offset, +1 back / -1 forward
@@ -867,6 +869,18 @@ class Bike {
                 // the bike; release and the mild damping lets it settle.
                 this.pitchRate += this.weightShift * 9.5 * h;
                 this.pitchRate -= this.pitchRate * (lean !== 0 ? 0.5 : 2.4) * h;
+                // Prepare the touchdown attitude for the PREDICTED landing
+                // slope (pitch along the heading there), unless the rider is
+                // actively flipping (weight shift).
+                const airPErr = normAngle(this._airPitchTarget - this.pitch);
+                if (Math.abs(this.weightShift) < 0.2 && (this._airProx || 0) > 0.01
+                    && Math.abs(airPErr) < 1.1) {
+                    // only a small attitude correction: a properly flipped /
+                    // upside-down bike gets no rescue from the auto-assist
+                    const prox = this._airProx;
+                    this.pitchRate += airPErr * 8.0 * prox * h;
+                    this.pitchRate -= this.pitchRate * 3.0 * prox * h;
+                }
                 this.pitchRate = THREE.MathUtils.clamp(this.pitchRate, -8.5, 8.5);
                 this.rotAcc += this.pitchRate * h;
                 // landing assist: level out gently when descending near the ground
@@ -1112,6 +1126,17 @@ class Bike {
                     .addScaledVector(sideL, -sE).normalize();
                 const hLt = terrain.radiusAt(dL);
                 const slopeLand = Math.atan((hR - hLt) / 1.6);
+                // forward slope at the landing point (normal component along
+                // the heading): the bike should pitch to it as well, otherwise
+                // it flies "vertical" over a steep downhill/uphill slope.
+                const dF = this._rs1.copy(land).multiplyScalar(cE)
+                    .addScaledVector(hdL, sE).normalize();
+                const hFw = terrain.radiusAt(dF);
+                const dB = this._rs1.copy(land).multiplyScalar(cE)
+                    .addScaledVector(hdL, -sE).normalize();
+                const hBk = terrain.radiusAt(dB);
+                this._airPitchTarget = Math.atan((hFw - hBk) / 1.6);
+                this._airProx = Math.max(0.15, Math.min(1, 1 - tAir / 1.5));
                 const airTarget = slopeLand + manualSide * 0.35;
                 leanRateAcc = 14.0 * (airTarget - this.lean) - 6.5 * this.leanRate;
             }
