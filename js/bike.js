@@ -810,25 +810,30 @@ class Bike {
                 Math.atan2(aLat, gLat), -LEAN_TURN_MAX, LEAN_TURN_MAX);
             const leanEq = slopeAng + turnNeed;
             const manualSide = (typeof window !== 'undefined' && window._riderSide) || 0;
-            // Closed-loop rider + chassis roll dynamics. The rider moves his
-            // body sideways to put the COG over the contact line and leans the
-            // bike toward the equilibrium angle:
-            //   leanEq = side-slope angle + cornering lean (from real aLat)
-            // The shift saturates at RIDER_SHIFT_MAX; manual Q/E adds lean.
+            // Closed-loop rider + chassis roll dynamics, in the spirit of the
+            // classic counterweight motorcycle model (gyrobike):
+            //   gravity/centrifugal drive the roll toward leanEq,
+            //   the rider's lateral COG shift d contributes
+            //   +(g/H) * (d/H) * cos(lean) to the roll acceleration
+            //   (moving body left tips the bike left; opposite to the error
+            //   restores balance), within RIDER_SHIFT_MAX.
+            // leanEq = side-slope angle + cornering lean from real tyre aLat.
             const leanErr = leanEq - this.lean;
-            // static weight shift needed to hold this lean (m -> normalised)
-            const needShift = THREE.MathUtils.clamp(
-                -leanErr * LEAN_H / RIDER_SHIFT_MAX - this.leanRate * 0.10 + manualSide,
-                -1, 1);
-            this.riderSide += (needShift - this.riderSide) * Math.min(1, 12 * h);
-            // rider-body hang also contributes a little direct lean (Q/E)
-            const targetLean = leanEq + manualSide * 0.45;
+            // auto weight shift: opposite the roll error (and its rate) to
+            // keep the COG over the contact line; manual Q/E adds to it.
+            const autoShift = THREE.MathUtils.clamp(
+                leanErr * LEAN_H / RIDER_SHIFT_MAX - this.leanRate * 0.10, -1, 1);
+            const wantSide = THREE.MathUtils.clamp(autoShift + manualSide, -1, 1);
+            this.riderSide += (wantSide - this.riderSide) * Math.min(1, 12 * h);
+            const targetLean = leanEq;
             let leanRateAcc;
             if (anyContact) {
-                // stiffness/damping of the actively balanced bike+rider; a
-                // fully extended rider cannot hold past the lean limit below
-                const K = 16.0, C = 7.0;
-                leanRateAcc = K * (targetLean - this.lean) - C * this.leanRate;
+                const K = 12.0, C = 7.0;
+                // rider weight shift as a real lateral torque about the
+                // contact patch (saturates at the shift limit)
+                const shiftTorque = (gLat / LEAN_H)
+                    * (this.riderSide * RIDER_SHIFT_MAX / LEAN_H) * Math.cos(this.lean);
+                leanRateAcc = K * (targetLean - this.lean) - C * this.leanRate + shiftTorque;
             } else {
                 // airborne: no tyre torque; roll coasts, rider stays centred
                 this.riderSide += (manualSide - this.riderSide) * Math.min(1, 4 * h);
