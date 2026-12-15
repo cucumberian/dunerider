@@ -77,11 +77,16 @@
 </div>
 <canvas id="mini" width="280" height="280" style="position: fixed; left: 14px; bottom: 14px;
     border: 2px solid #402a10; box-shadow: 0 0 0 2px #000; z-index: 5; image-rendering: pixelated;"></canvas>
+<canvas id="planetarium" width="960" height="720" style="position: fixed; left: 50%; top: 50%;
+    transform: translate(-50%, -50%); max-width: 94vw; max-height: 88vh; display: none;
+    z-index: 8; border: 2px solid #6a4a20; box-shadow: 0 0 0 3px #000;
+    image-rendering: pixelated; background: #04060e;"></canvas>
 <div class="hud" id="bottomright">
     WASD / стрелки — газ и руль · F — прыжок · SHIFT — БУСТ · CAPS LOCK — вес назад (бэкфлип) · ПРОБЕЛ — фронтфлип<br>
     ПРОБЕЛ — прыжок · R — старт · C — камера (за спиной / дальше / кино) · колесо — зум<br>
     V или правая кнопка мыши — осмотреться (отпустил — вернулось) · B — обзор: вокруг байка / вокруг своей оси<br>
-    X — подстроить направление камеры мышью, ещё раз — вернуть · Z — фиксация камеры (штатив)
+    X — подстроить направление камеры мышью, ещё раз — вернуть · Z — фиксация камеры (штатив)<br>
+    TAB — планетарий: карта орбит и размеров планет (вид сверху)
 </div>
 <div id="popup"></div>
 
@@ -102,6 +107,7 @@
     <div class="row"><span class="keys"><kbd>B</kbd></span><span>ось обзора: вращать вокруг байка / вокруг своей оси</span></div>
     <div class="row"><span class="keys"><kbd>Z</kbd></span><span>зафиксировать камеру (штатив), мышь — наводить</span></div>
     <div class="row"><span class="keys"><kbd>G</kbd></span><span>свободная камера (WASD, мышь, I/U)</span></div>
+    <div class="row"><span class="keys"><kbd>TAB</kbd></span><span>планетарий: орбиты и размеры планет, вид сверху</span></div>
     <div class="row"><span class="keys"><kbd>R</kbd></span><span>вернуться на старт</span></div>
     <div class="hint">ESC — открыть / закрыть это меню; время в игре останавливается</div>
     <div id="menuclose">ПРОДОЛЖИТЬ</div>
@@ -117,7 +123,7 @@
         F — прыжок · SHIFT — буст · CAPS LOCK — вес назад (вилли/бэкфлип) · ПРОБЕЛ — фронтфлип<br>
         F — прыжок &nbsp;·&nbsp; R — вернуться к старту &nbsp;·&nbsp; C — камера, колесо — зум<br>
         V (или ПКМ) + мышь — осмотреться &nbsp;·&nbsp; B — обзор вокруг себя/байка &nbsp;·&nbsp; Z — фиксация камеры<br>
-        X — направить камеру мышью (повторно — вернуть)<br>
+        X — направить камеру мышью (повторно — вернуть) &nbsp;·&nbsp; TAB — планетарий<br>
         В горах на севере — каньон, в центре — пояс больших дюн,<br>
         на западе — кратер, у старта — whoops и трамплины
     </div>

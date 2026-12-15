@@ -34,7 +34,8 @@ class Game {
         this._lookFwd = new THREE.Vector3();
         this._mp = new THREE.Vector3(); this._mh = new THREE.Vector3(); this._mr = new THREE.Vector3();
         this._mu = new THREE.Vector3(); this._md = new THREE.Vector3();
-        this._mc = new THREE.Vector3(); this._m1 = new THREE.Vector3(); this._m2 = new THREE.Vector3();
+        this.planetarium = false;
+        this._pStars = null;
         this._bindMouse();
     }
 
@@ -170,6 +171,11 @@ class Game {
             if (e.code === 'Escape') {
                 // ESC: settings / controls menu, pauses the world
                 this._toggleMenu();
+                return;
+            }
+            if (e.code === 'Tab') {
+                e.preventDefault();
+                if (!e.repeat) this._togglePlanetarium();
                 return;
             }
             if (this.paused) return;
@@ -425,6 +431,158 @@ class Game {
         this.camera.lookAt(cl);
     }
 
+    _togglePlanetarium(force) {
+        const cv = document.getElementById('planetarium');
+        if (!cv) return;
+        this.planetarium = force === undefined ? !this.planetarium : !!force;
+        cv.style.display = this.planetarium ? 'block' : 'none';
+        if (this.planetarium) this._drawPlanetarium();
+    }
+
+    _ptext(ctx, txt, x, y, col, align) {
+        ctx.font = 'bold 13px monospace';
+        ctx.textAlign = align || 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.strokeText(txt, x, y);
+        ctx.fillStyle = col || '#e6ecf8';
+        ctx.fillText(txt, x, y);
+        ctx.textBaseline = 'alphabetic';
+    }
+
+    // Tab: top-down planetarium of the solar system — orbit circles, current
+    // planet positions and relative body sizes (plus a size legend).
+    _drawPlanetarium() {
+        const cv = document.getElementById('planetarium');
+        if (!cv) return;
+        const ctx = cv.getContext('2d');
+        const W = cv.width, H = cv.height;
+        const sky = this.sky;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+        ctx.fillStyle = '#04060e';
+        ctx.fillRect(0, 0, W, H);
+
+        // deterministic starfield
+        if (!this._pStars) {
+            const nz = new Noise(4242);
+            this._pStars = [];
+            for (let i = 0; i < 160; i++)
+                this._pStars.push([nz._hash(i, 3) * W, nz._hash(i, 9) * H, 0.12 + nz._hash(i, 17) * 0.4]);
+        }
+        for (const st of this._pStars) {
+            ctx.fillStyle = 'rgba(200,215,255,' + st[2].toFixed(2) + ')';
+            ctx.fillRect(st[0] | 0, st[1] | 0, 1, 1);
+        }
+
+        const cx = W * 0.34, cy = H * 0.54;
+        const maxA = 35000;
+        const Rmax = Math.min(W * 0.30, H * 0.41);
+        const kOrb = Rmax / maxA;
+        const kBody = kOrb * 1.6;        // discs in true relative sizes, enlarged vs orbits
+        const P = (a, ang) => [cx + Math.cos(ang) * a * kOrb, cy - Math.sin(ang) * a * kOrb];
+        const colors = { 'Себан': '#ffb43c', 'Менарис': '#e8d8a8', 'Экстарис': '#9fd8c8',
+                         'Вен': '#d8b48a', 'Ревона': '#eaf7ff', 'Арракис': '#d9a13a' };
+
+        // orbit circles
+        ctx.lineWidth = 1;
+        for (const p of sky.planets) {
+            ctx.strokeStyle = p.giant ? 'rgba(216,180,138,0.45)' : 'rgba(150,170,200,0.32)';
+            ctx.beginPath(); ctx.arc(cx, cy, p.a * kOrb, 0, Math.PI * 2); ctx.stroke();
+        }
+
+        // the Sun (glow + core)
+        const sunR = Math.max(3, sky.SUN_RADIUS * kBody);
+        const gg = ctx.createRadialGradient(cx, cy, 0, cx, cy, sunR * 8 + 18);
+        gg.addColorStop(0, 'rgba(255,244,190,0.95)');
+        gg.addColorStop(0.25, 'rgba(255,200,90,0.5)');
+        gg.addColorStop(1, 'rgba(255,140,40,0)');
+        ctx.fillStyle = gg;
+        ctx.beginPath(); ctx.arc(cx, cy, sunR * 8 + 18, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff2b0';
+        ctx.beginPath(); ctx.arc(cx, cy, sunR, 0, Math.PI * 2); ctx.fill();
+
+        // bodies: heliocentric angles (giant = yearPhase, planets = pl.ang)
+        const list = sky.planets.map(p => ({
+            name: p.name, a: p.a, r: p.giant ? 3400 : p.r,
+            ang: p.giant ? sky.yearPhase : p.ang, giant: !!p.giant,
+        }));
+        for (const b of list) {
+            const pos = P(b.a, b.ang);
+            const rpx = Math.max(3, b.r * kBody);
+            ctx.fillStyle = colors[b.name] || '#ccc';
+            ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(pos[0], pos[1], rpx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            const ux = Math.cos(b.ang), uy = -Math.sin(b.ang);
+            this._ptext(ctx, b.name, pos[0] + ux * (rpx + 10), pos[1] + uy * (rpx + 10),
+                        b.name === 'Вен' ? '#ffd9a8' : '#dfe8ff', ux >= 0 ? 'left' : 'right');
+            if (b.giant) {
+                // Arrakis / Dune orbits Ven; draw its orbit and current position
+                const dOrbR = sky.DUNE_ORBIT * kOrb;
+                ctx.save();
+                ctx.strokeStyle = 'rgba(217,161,58,0.5)';
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath(); ctx.arc(pos[0], pos[1], dOrbR, 0, Math.PI * 2); ctx.stroke();
+                ctx.restore();
+                const dpos = [pos[0] + Math.cos(sky.orbitPhase) * dOrbR,
+                              pos[1] - Math.sin(sky.orbitPhase) * dOrbR];
+                const dR = Math.max(3, 2600 * kBody);
+                ctx.fillStyle = colors['Арракис'];
+                ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+                ctx.beginPath(); ctx.arc(dpos[0], dpos[1], dR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                const dx = Math.cos(sky.orbitPhase), dy = -Math.sin(sky.orbitPhase);
+                this._ptext(ctx, 'Арракис (Дюна)', dpos[0] + dx * (dR + 10), dpos[1] + dy * (dR + 10),
+                            '#ffe2a8', dx >= 0 ? 'left' : 'right');
+            }
+        }
+
+        // header
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 24px monospace';
+        ctx.fillStyle = '#ffd070';
+        ctx.fillText('ПЛАНЕТАРИЙ · ВИД СВЕРХУ', 24, 38);
+        ctx.font = '14px monospace';
+        ctx.fillStyle = '#b8c4da';
+        ctx.fillText('Солнце в центре · орбиты в линейном масштабе · диски ×1.6', 24, 60);
+        ctx.font = 'bold 14px monospace';
+        ctx.fillStyle = '#ffe9c8';
+        ctx.fillText('TAB — закрыть', 24, H - 22);
+
+        // right panel: body sizes in one common scale
+        const px0 = W * 0.70, py0 = 106;
+        ctx.fillStyle = 'rgba(18,24,40,0.86)';
+        ctx.strokeStyle = '#40506a';
+        ctx.lineWidth = 1;
+        ctx.fillRect(px0 - 18, py0 - 36, W - px0 - 12, H - py0 - 26);
+        ctx.strokeRect(px0 - 18, py0 - 36, W - px0 - 12, H - py0 - 26);
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 16px monospace';
+        ctx.fillStyle = '#ffd070';
+        ctx.fillText('РАЗМЕРЫ ТЕЛ', px0, py0 - 10);
+        ctx.font = '13px monospace';
+        const rows = [
+            ['Солнце', 220, '#fff2b0'], ['Себан', 150, colors['Себан']],
+            ['Менарис', 210, colors['Менарис']], ['Экстарис', 115, colors['Экстарис']],
+            ['Вен', 3400, colors['Вен']], ['Арракис', 2600, colors['Арракис']],
+            ['Ревона', 95, colors['Ревона']],
+        ];
+        const kLeg = 38 / 3400;
+        let ry = py0 + 34;
+        for (const [nm, rad, col] of rows) {
+            const rr = Math.max(2.5, rad * kLeg);
+            ctx.fillStyle = col; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+            ctx.beginPath(); ctx.arc(px0 + 44, ry - 4, rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#e6ecf8';
+            ctx.fillText(nm + '  r=' + rad, px0 + 94, ry);
+            ry += Math.max(28, rr * 2 + 16);
+        }
+        ctx.fillStyle = '#9fb0c8';
+        ctx.font = '12px monospace';
+        ctx.fillText('диски в панели — в одном масштабе', px0, H - 54);
+    }
+
     _landmarks() {
         const t = this.terrain;
         const p = this.bike.pos.clone().normalize();
@@ -671,18 +829,6 @@ class Game {
             out[1] = (0.5 - lmy * 0.5) * (W - 1);
             return true;
         };
-        // canyon ring
-        ctx2.fillStyle = '#7a4a30';
-        const n = t.axisCanyon, th = Math.cos(t.canyonTheta);
-        for (let k = 0; k < 200; k++) {
-            const a = k / 200 * Math.PI * 2;
-            const cd = this._mc.copy(n).multiplyScalar(th)
-                .addScaledVector(this._m1.crossVectors(n, e1).normalize(), Math.sin(th) * Math.cos(a))
-                .addScaledVector(this._m2.crossVectors(n, this._m1).normalize(), Math.sin(th) * Math.sin(a))
-                .normalize();
-            if (!toMap(cd, px2)) continue;
-            ctx2.fillRect(px2[0] - 1, px2[1] - 1, 2, 2);
-        }
         // landmarks: colour-coded dots only (no letter labels)
         const marks = [
             [t.dirBowl, '#e8d090'],
@@ -843,6 +989,7 @@ class Game {
                 this.trickTimer -= dt;
                 if (this.trickTimer <= 0) document.getElementById('popup').className = '';
             }
+            if (this.planetarium) this._drawPlanetarium();
             this.renderer.render(this.scene, this.camera);
             } catch (e) {
                 if (!this._errLogged) {
