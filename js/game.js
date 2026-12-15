@@ -68,6 +68,25 @@ class Game {
             this.wormSand = new SandFX(this.scene, this.terrain, {
                 color: 0xdcb47a, ambient: false,
             });
+            // giant sand rays: buried in the sand, emerge with pouring sand,
+            // then glide slowly around the planet with slow wing beats
+            this.raySand = new SandFX(this.scene, this.terrain, {
+                color: 0xe3c08a, ambient: false,
+                onDie: (x, y, z) => { if (this.sandRays) this.sandRays.depositSand(x, y, z); },
+            });
+            this.rayMist = new SandFX(this.scene, this.terrain, {
+                color: 0xe9d5ac, ambient: false, mist: true, opacity: 0.28,
+            });
+            this.sandRays = typeof SandRayHerd !== 'undefined'
+                ? new SandRayHerd(this.scene, this.terrain, this.raySand, this.bike.pos,
+                    this.bike.fwdFlat(new THREE.Vector3()), this.rayMist)
+                : null;
+            // solid structures (sand rays etc.) register generically as
+            // support surfaces for the bike — no ray-specific bike code
+            if (this.sandRays) {
+                if (!this.terrain.supports) this.terrain.supports = [];
+                this.terrain.supports.push(this.sandRays);
+            }
             this._bindInput();
             this._resize();
             window.addEventListener('resize', () => this._resize());
@@ -92,6 +111,8 @@ class Game {
         if (this.sand) this.sand.setScale(h, this.camera.fov);
         if (this.spice) this.spice.setScale(h, this.camera.fov);
         if (this.wormSand) this.wormSand.setScale(h, this.camera.fov);
+        if (this.raySand) this.raySand.setScale(h, this.camera.fov);
+        if (this.rayMist) this.rayMist.setScale(h, this.camera.fov);
     }
 
     _setCamMode(m) {
@@ -417,14 +438,49 @@ class Game {
                 }
             }
         }
+        // ---- cave camera: boom collision + slightly wider FOV ----------------
+        // The old clamp projected the camera onto the NEAREST SDF wall; in a
+        // bend / loop / branch that could be another tunnel or the far side of
+        // rock, and the view went black. Instead shorten the boom from the
+        // rider along the line of sight until it clears the wall.
         if (b.inCave && this.terrain.caves) {
-            // keep the chase camera out of the tunnel walls
-            const qc = this.terrain.caves.query(cp, this._camCQ || (this._camCQ = {}));
-            if (qc.air < 0.8) {
-                cp.x += qc.nx * (0.8 - qc.air);
-                cp.y += qc.ny * (0.8 - qc.air);
-                cp.z += qc.nz * (0.8 - qc.air);
+            const caves = this.terrain.caves;
+            const piv = this._camPivot || (this._camPivot = new THREE.Vector3());
+            piv.copy(b.pos).addScaledVector(camUp, 0.9);
+            const qObj = this._camCQ || (this._camCQ = {});
+            let qp = caves.query(piv, qObj);
+            if (qp.air < 0.25) { piv.copy(b.pos); qp = caves.query(piv, qObj); }
+            const minAir = Math.min(1.1, Math.max(0.45, qp.air * 0.55));
+            const dx = cp.x - piv.x, dy = cp.y - piv.y, dz = cp.z - piv.z;
+            const len = Math.hypot(dx, dy, dz);
+            if (len > 0.2) {
+                const steps = Math.max(4, Math.min(14, Math.ceil(len / 0.7)));
+                const samp = this._camSamp || (this._camSamp = new THREE.Vector3());
+                let good = 0, bad = 1;
+                for (let s = 1; s <= steps; s++) {
+                    const t = s / steps;
+                    samp.set(piv.x + dx * t, piv.y + dy * t, piv.z + dz * t);
+                    if (caves.query(samp, qObj).air < minAir) { bad = t; break; }
+                    good = t;
+                }
+                if (good < 1) {
+                    for (let it = 0; it < 4; it++) {
+                        const t = (good + bad) * 0.5;
+                        samp.set(piv.x + dx * t, piv.y + dy * t, piv.z + dz * t);
+                        if (caves.query(samp, qObj).air >= minAir) good = t; else bad = t;
+                    }
+                    const tUse = Math.max(good, 0.12);
+                    cp.set(piv.x + dx * tUse, piv.y + dy * tUse, piv.z + dz * tUse);
+                }
             }
+        }
+        // widen the lens a little inside tunnels so the walls do not fill the frame
+        const caveK = (b.inCave && this.terrain.caves) ? 1 : 0;
+        this._caveFovK = (this._caveFovK || 0) + (caveK - (this._caveFovK || 0)) * (1 - Math.exp(-dt * 6));
+        const wantFov = 74 + 12 * this._caveFovK;
+        if (Math.abs(this.camera.fov - wantFov) > 0.05) {
+            this.camera.fov = wantFov;
+            this.camera.updateProjectionMatrix();
         }
         this.camera.position.copy(cp);
         if (sh > 0.001) {
@@ -500,7 +556,7 @@ class Game {
         if (key === 'sun') {
             return {
                 name: 'Канопус (Альфа Киля)',
-                type: 'Жёлто-белый сверхгигант F0 · центр системы',
+                type: 'Жёлто-белый сверхгигант F0, центр системы',
                 fields: [
                     ['РАДИУС / ДИАМЕТР', sky.SUN_RADIUS + ' / ' + (sky.SUN_RADIUS * 2) + ' ед. (в модели)'],
                     ['РАССТОЯНИЕ ДО ДЮНЫ', sky._duneDist.toFixed(0) + ' ед.'],
@@ -514,7 +570,7 @@ class Game {
         if (key === 'dune') {
             return {
                 name: 'Арракис (Дюна)',
-                type: 'Пустынный мир · спутник Вена',
+                type: 'Пустынный мир, спутник Вена',
                 fields: [
                     ['РАДИУС / ДИАМЕТР', sky.DUNE_R + ' / ' + (sky.DUNE_R * 2) + ' ед.'],
                     ['ОРБИТА', 'вокруг Вена, ' + sky.DUNE_ORBIT + ' ед.'],
@@ -535,7 +591,7 @@ class Game {
                 - 2 * sky.DUNE_ORBIT * m.orb * Math.cos(m.ang - sky.orbitPhase);
             return {
                 name: m.name,
-                type: 'Луна Вена · размером с Дюну',
+                type: 'Луна Вена, размером с Дюну',
                 fields: [
                     ['РАДИУС / ДИАМЕТР', m.r + ' / ' + (m.r * 2) + ' ед.'],
                     ['ОРБИТА ВОКРУГ ВЕНА', m.orb + ' ед.'],
@@ -844,11 +900,11 @@ class Game {
         const tSize = Math.min(26, Math.max(18, W * 0.021));
         ctx.font = 'bold ' + tSize.toFixed(0) + 'px monospace';
         ctx.fillStyle = '#ffd070';
-        ctx.fillText('ПЛАНЕТАРИЙ · СИСТЕМА КАНОПУСА', 24, 38);
+        ctx.fillText('ПЛАНЕТАРИЙ — СИСТЕМА КАНОПУСА', 24, 38);
         ctx.font = '14px monospace';
         ctx.fillStyle = '#b8c4da';
-        ctx.fillText('вид сверху · диски в истинном масштабе · колесо — зум · ЛКМ — панорама', 24, 60);
-        ctx.fillText('двойной клик — сброс · TAB — закрыть', 24, 78);
+        ctx.fillText('вид сверху, диски в истинном масштабе, колесо — зум, ЛКМ — панорама', 24, 60);
+        ctx.fillText('двойной клик — сброс, TAB — закрыть', 24, 78);
 
         // right panel: hovered body dossier, or the size legend
         const px0 = L.px0, panelW = L.panelW, py0 = Math.max(132, 110 + tSize);
@@ -901,20 +957,27 @@ class Game {
             const discX = px0 + 36;
             const textX = px0 + 84;
             let ry = py0 + 34;
+            let prevRr = null;
             for (const [nm, rad, col] of rows) {
                 const rr = Math.max(2.5, rad * kLeg);
+                // baseline sits 4 px below the disc centre; keep centres apart
+                // by both disc radii so a larger body never overlaps the row above.
+                if (prevRr !== null) ry += Math.max(22, prevRr + rr + 16);
                 ctx.fillStyle = col; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
                 ctx.beginPath(); ctx.arc(discX, ry - 4, rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
                 ctx.fillStyle = '#e6ecf8';
                 ctx.fillText(nm + '  r=' + rad, textX, ry);
-                ry += Math.max(28, rr * 2 + 14);
+                prevRr = rr;
             }
+            // keep the notes right under the legend instead of glued to the
+            // bottom of the screen, where they drifted away from the list
+            const fy = Math.min(ry + 26, H - 88);
             ctx.fillStyle = '#9fb0c8';
             ctx.font = '12px monospace';
-            ctx.fillText('луны Вена: r 1900–2600', px0, H - 88);
-            ctx.fillText('луны Дюны: r 180–225', px0, H - 72);
-            ctx.fillText('диски в панели — один масштаб', px0, H - 56);
-            ctx.fillText('наведите на тело на карте', px0, H - 40);
+            ctx.fillText('луны Вена: r 1900–2600', px0, fy);
+            ctx.fillText('луны Дюны: r 180–225', px0, fy + 16);
+            ctx.fillText('диски в панели — один масштаб', px0, fy + 32);
+            ctx.fillText('наведите на тело на карте', px0, fy + 48);
         }
         ctx.fillStyle = '#9fb0c8';
         ctx.font = '13px monospace';
@@ -1228,6 +1291,43 @@ class Game {
                 ctx2.beginPath(); ctx2.arc(px2[0], px2[1], 1.4, 0, Math.PI * 2); ctx2.fill();
             }
         }
+        // sand ray icons: manta silhouette (dim while it travels under the sand)
+        if (this.sandRays && this.sandRays.rays) {
+            for (const ray of this.sandRays.rays) {
+                if (!toMap(ray.dir, px2)) continue;
+                const eastR = new THREE.Vector3().crossVectors(spin, ray.dir).normalize();
+                const northR = new THREE.Vector3().crossVectors(ray.dir, eastR).normalize();
+                const angR = Math.atan2(ray.heading.dot(eastR), ray.heading.dot(northR));
+                ctx2.save();
+                ctx2.translate(px2[0], px2[1]);
+                ctx2.rotate(angR);
+                ctx2.globalAlpha = ray.state === 'buried' ? 0.38 : 1;
+                ctx2.lineJoin = 'round';
+                ctx2.beginPath();
+                ctx2.moveTo(0, -9.0);
+                ctx2.quadraticCurveTo(3.4, -3.0, 11.0, 2.2);
+                ctx2.lineTo(10.2, 4.3);
+                ctx2.quadraticCurveTo(5.0, 3.1, 2.1, 2.5);
+                ctx2.lineTo(1.6, 6.0);
+                ctx2.lineTo(0.7, 12.8);
+                ctx2.lineTo(0, 10.8);
+                ctx2.lineTo(-0.7, 12.8);
+                ctx2.lineTo(-1.6, 6.0);
+                ctx2.lineTo(-2.1, 2.5);
+                ctx2.quadraticCurveTo(-5.0, 3.1, -10.2, 4.3);
+                ctx2.lineTo(-11.0, 2.2);
+                ctx2.quadraticCurveTo(-3.4, -3.0, 0, -9.0);
+                ctx2.closePath();
+                ctx2.lineWidth = 2.8;
+                ctx2.strokeStyle = '#1a0d02';
+                ctx2.stroke();
+                ctx2.fillStyle = ray.state === 'emerging' ? '#ffe3a4' : (ray.state === 'stirring' ? '#ead39a' : (ray.state === 'flying' ? '#e8b56a' : '#c79a5e'));
+                ctx2.fill();
+                ctx2.fillStyle = 'rgba(70,38,12,0.8)';
+                ctx2.beginPath(); ctx2.ellipse(0, -1.2, 1.3, 3.0, 0, 0, Math.PI * 2); ctx2.fill();
+                ctx2.restore();
+            }
+        }
         // ---- time + weather, drawn ON the map --------------------------------
         ctx2.font = 'bold 16px monospace';
         ctx2.fillStyle = 'rgba(0,0,0,0.55)';
@@ -1311,13 +1411,16 @@ class Game {
                 this.weather.windLocal, this.weather.strength());
             this.sand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             if (this.worm) this.worm.update(dt, this.bike.pos, this.weather.windLocal, this.spice, this.wormSand);
+            if (this.sandRays) this.sandRays.update(dt, this.bike.pos, this.camera);
+            if (this.raySand) this.raySand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
+            if (this.rayMist) this.rayMist.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             if (this.spice) this.spice.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             if (this.wormSand) this.wormSand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
             this.bike.setHeadlight(Math.max(this.sky.nightFactor, this.bike.inCave ? 1 : 0));
             this._updateCamera(dt);
             this._processEvents();
-            this.odometer += this.bike.vel.length() * dt;
+            this.odometer += (this.bike.speedKmh / 3.6) * dt;
             if (this.input.hop) this.input.hop = false;
             this.lastHud += dt;
             if (this.lastHud > 0.12) { this.lastHud = 0; this._updateHud(); }

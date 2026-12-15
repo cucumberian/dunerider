@@ -6,10 +6,16 @@
 // blows spice: it rises out of the sand along its own trail, a mound grows, a
 // crater opens and a plume of spice flies up. Sand is deformed through
 // Planet.deformSand (the world really changes); the worm is marked on the map.
+// How high the body axis rides above the smoothed sand when depth = 0.
+// (0.14 = mostly buried; the old 0.42 looked like the worm was flying after
+// the body was scaled up to radius 52 m.)
+const WORM_LIFT = 0.14;
+const WORM_SURF = 1 + WORM_LIFT;
+
 // world position of a trail point at a given segment radius / lift
 function worm_segPos(dirVec, rk, worm) {
     const gy = worm._smoothBase(dirVec);
-    const rad = gy + rk * 0.42 - worm.depth + (worm.eruptLift || 0);
+    const rad = gy + rk * WORM_LIFT - worm.depth + (worm.eruptLift || 0);
     return dirVec.clone().multiplyScalar(rad);
 }
 
@@ -44,7 +50,7 @@ class Worm {
         this.depthT = this.radius * 1.9;
         this.mode = 'deep';       // 'deep' | 'shallow' | 'surface'
         this.surfaceBlend = 0;
-        this.speed = 15;
+        this.speed = 19.5;
         this.waypoint = null;
         this.legTimer = 0;
         this.maxTurn = 0.085;     // rad/s: a 700 m worm makes very wide arcs, no U-turns
@@ -71,7 +77,7 @@ class Worm {
                 // collision surface radius of this trail point; lives on the
                 // point, not on an array index (indices shift when the head
                 // advances, which made stale heights float the bike)
-                cRad: sGy + rk0 * 0.42 - this.depth,
+                cRad: sGy + rk0 * WORM_LIFT - this.depth,
             });
         }
         this._segRadii = new Array(this.segCount).fill(0);
@@ -79,7 +85,7 @@ class Worm {
         this._cosRange = 0;
         this.visibleBody = false;
         this._lastPush = this.dir.clone();
-        this._nearSurface = this.depth < this.radius * 1.25;
+        this._nearSurface = this.depth < this.radius * WORM_SURF;
         this._prevDepth = this.depth;
         this._sandAcc = 0;
         this._sp1 = new THREE.Vector3();
@@ -111,10 +117,13 @@ class Worm {
         if (t1.lengthSq() < 1e-6) t1.set(0, 0, 1).cross(dir);
         t1.normalize();
         t2.crossVectors(dir, t1).normalize();
-        let sum = this.terrain.baseRadiusAt(dir) * 0.20;
-        const rings = [[0.78, 0.45], [1.8, 0.35]];
+        let sum = this.terrain.baseRadiusAt(dir) * 0.28;
+        // keep the filter footprint near the original (tuned at radius 30):
+        // scaling it with the 52 m worm made it bridge dunes and float in
+        // valleys. 30 m / 62 m caps keep the big body hugging the terrain.
+        const rings = [[Math.min(0.78 * rad, 30), 0.40], [Math.min(1.8 * rad, 62), 0.32]];
         for (let r = 0; r < rings.length; r++) {
-            const ang = rings[r][0] * rad / R;
+            const ang = rings[r][0] / R;
             const ca = Math.cos(ang), sa = Math.sin(ang);
             const w = rings[r][1] / 8;
             for (let i = 0; i < 8; i++) {
@@ -141,7 +150,8 @@ class Worm {
         // (rings around the trail spline, shared vertices -> smooth surface,
         // no separate ball joints). Vertex colours darken alternate rings for
         // the segmented look.
-        const N = this.segCount, RG = 8, TEX = 2;   // TEX extra rings taper the tail to a point
+        const N = this.segCount, RG = 8, TEX = 6;   // long articulated tail taper rings
+        this._TEX = TEX;
         this._RG = RG;
         this._vCount = N * RG + 2 + TEX * RG;     // + head cap + tail tip + tail taper rings
         const pos = new Float32Array(this._vCount * 3);
@@ -331,7 +341,7 @@ class Worm {
             const gy = this._smoothBase(this.dir);
             this.trail.unshift({
                 d: this.dir.clone(), depth: this.depth, sGy: gy,
-                cRad: gy + this._segRadius(0) * 0.42 - this.depth,
+                cRad: gy + this._segRadius(0) * WORM_LIFT - this.depth,
             });
             while (this.trail.length > this.segCount) this.trail.pop();
             this._lastPush.copy(this.dir);
@@ -380,8 +390,8 @@ class Worm {
         // depth / surface transition
         const depthPrev = this._prevDepth;
         this.depth += (this.depthT - this.depth) * Math.min(1, 0.5 * dt);
-        this.surfaceBlend = THREE.MathUtils.clamp(1 - this.depth / (this.radius * 1.1), 0, 1);
-        this.speed += ((this.mode === 'surface' ? 11 : 15) - this.speed) * Math.min(1, 1.2 * dt);
+        this.surfaceBlend = THREE.MathUtils.clamp(1 - this.depth / (this.radius * WORM_SURF), 0, 1);
+        this.speed += ((this.mode === 'surface' ? 14.3 : 19.5) - this.speed) * Math.min(1, 1.2 * dt);
 
         // advance along the heading on the sphere
         const step = this.speed * dt;
@@ -453,7 +463,7 @@ class Worm {
         // a raised collar of sand out of the way, on the way down it leaves a
         // collapsing pit with a rim. Both get a bigger dark patch and a spray
         // of sand particles, so entry/exit holes stay readable on the surface.
-        const nearS = this.depth < Rw * 1.25;
+        const nearS = this.depth < Rw * WORM_SURF;
         const emerging = nearS && !this._nearSurface;
         const diving = !nearS && this._nearSurface;
         this._nearSurface = nearS;
@@ -507,7 +517,7 @@ class Worm {
             const gy = tr.sGy;   // smoothed bare sand (ignores small hills)
             const lift = this.eruptLift > 0 && k < archK
                 ? this.eruptLift * Math.pow(1 - k / archK, 1.35) : 0;
-            const radNoLift = gy + rk * 0.42 - tr.depth;
+            const radNoLift = gy + rk * WORM_LIFT - tr.depth;
             const rad = radNoLift + lift;
             // above ground when the centre is less than ~1.25 radii deep
             if (tr.depth < rk * 1.25 || k < 8) anyVisible = true;
@@ -588,18 +598,27 @@ class Worm {
         if (tailUp.lengthSq() < 1e-6) tailUp.set(1, 0, 0).addScaledVector(t1, -t1.x);
         tailUp.normalize();
         const tailSide = this._sideV.crossVectors(t1, tailUp).normalize();
-        const EXT_D = [1.05, 2.20], EXT_R = [0.66, 0.32];
-        for (let e = 0; e < EXT_D.length; e++) {
+        // long tapering, articulated tail: 6 extra rings + tip, ~7.7 tail
+        // radii past the last body segment, with a travelling sway so it
+        // visibly lashes behind the worm instead of sitting as a stiff stub.
+        const EXT_D = [0.8, 1.8, 2.9, 4.1, 5.4, 6.8];
+        const EXT_R = [0.88, 0.74, 0.60, 0.47, 0.34, 0.22];
+        const TEX = EXT_D.length, tNow = performance.now() * 0.0012;
+        for (let e = 0; e < TEX; e++) {
             const eb = (N * RG + 2 + e * RG) * 3;
             const dist = tailR * EXT_D[e], rr0 = tailR * EXT_R[e];
-            const cx = pts[N - 1].x + t1.x * dist;
-            const cy = pts[N - 1].y + t1.y * dist;
-            const cz = pts[N - 1].z + t1.z * dist;
+            const f = e / (TEX - 1);
+            const sway = Math.sin(tNow * 1.6 - e * 0.9) * 0.14 * dist * f;
+            const lift = Math.cos(tNow * 1.25 - e * 0.8) * 0.06 * dist * f;
+            const cx = pts[N - 1].x + t1.x * dist + tailSide.x * sway + tailUp.x * lift;
+            const cy = pts[N - 1].y + t1.y * dist + tailSide.y * sway + tailUp.y * lift;
+            const cz = pts[N - 1].z + t1.z * dist + tailSide.z * sway + tailUp.z * lift;
+            const wr = 1 + 0.045 * Math.sin(tNow * 1.8 - e * 1.7);
             for (let j = 0; j < RG; j++) {
                 const a = (j / RG) * Math.PI * 2;
                 const ca = Math.cos(a), sa = Math.sin(a);
-                const speck = 0.9 + 0.2 * Math.abs(Math.sin((N + e) * 12.9898 + j * 78.233));
-                const rr = rr0 * speck;
+                const speck = 0.9 + 0.2 * Math.abs(Math.sin((N + e) * 12.9898 + j * 78.233 + tNow * 0.7));
+                const rr = rr0 * wr * speck;
                 const o = eb + j * 3;
                 pos[o] = cx + (tailSide.x * ca + tailUp.x * sa) * rr;
                 pos[o + 1] = cy + (tailSide.y * ca + tailUp.y * sa) * rr;
@@ -607,10 +626,12 @@ class Worm {
             }
         }
         const tc = (N * RG + 1) * 3;
-        const tlen = tailR * 3.30;
-        pos[tc] = pts[N - 1].x + t1.x * tlen;
-        pos[tc + 1] = pts[N - 1].y + t1.y * tlen;
-        pos[tc + 2] = pts[N - 1].z + t1.z * tlen;
+        const tlen = tailR * 7.7;
+        const tipSway = Math.sin(tNow * 1.6 - TEX * 0.9) * 0.14 * tlen;
+        const tipLift = Math.cos(tNow * 1.25 - TEX * 0.8) * 0.06 * tlen;
+        pos[tc] = pts[N - 1].x + t1.x * tlen + tailSide.x * tipSway + tailUp.x * tipLift;
+        pos[tc + 1] = pts[N - 1].y + t1.y * tlen + tailSide.y * tipSway + tailUp.y * tipLift;
+        pos[tc + 2] = pts[N - 1].z + t1.z * tlen + tailSide.z * tipSway + tailUp.z * tipLift;
 
         geo.attributes.position.needsUpdate = true;
         geo.computeVertexNormals();
@@ -636,7 +657,7 @@ class Worm {
     headPos(out) {
         const tr = this.trail[0];
         const rk = this._segRadius(0);
-        const rad = tr.sGy + rk * 0.42 - tr.depth + this.eruptLift;
+        const rad = tr.sGy + rk * WORM_LIFT - tr.depth + this.eruptLift;
         return out.copy(tr.d).multiplyScalar(rad);
     }
 
@@ -757,10 +778,10 @@ class Worm {
             this.dir.copy(d);
             this.depth = base;
             this._prevDepth = base;
-            this._nearSurface = base < this.radius * 1.25;
+            this._nearSurface = base < this.radius * WORM_SURF;
             this.trail[0].depth = base;
             // keep the current heading — the steering will curve it gradually
-            this.speed = 15;
+            this.speed = 19.5;
             this._pickWaypoint(null);
         }
     }

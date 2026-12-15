@@ -1,0 +1,77 @@
+{
+  "cells": [
+    {
+      "blank": false,
+      "clipped": 0.0,
+      "col": 0,
+      "frame": 1,
+      "index": 0,
+      "label": "F001",
+      "mean_luma": 0.6298,
+      "near_black": 0.0,
+      "rect": [
+        2,
+        2,
+        509,
+        286
+      ],
+      "row": 0,
+      "time": 0.0
+    },
+    {
+      "blank": false,
+      "clipped": 0.0,
+      "col": 1,
+      "frame": 61,
+      "index": 1,
+      "label": "F061",
+      "mean_luma": 0.6267,
+      "near_black": 0.0,
+      "rect": [
+        513,
+        2,
+        509,
+        286
+      ],
+      "row": 0,
+      "time": 2.5
+    },
+    {
+      "blank": false,
+      "clipped": 0.0,
+      "col": 0,
+      "frame": 121,
+      "index": 2,
+      "label": "F121",
+      "mean_luma": 0.6305,
+      "near_black": 0.0,
+      "rect": [
+        2,
+        290,
+        509,
+        286
+      ],
+      "row": 1,
+      "time": 5.0
+    },
+    {
+      "blank": false,
+      "clipped": 0.0,
+      "col": 1,
+      "frame": 181,
+      "index": 3,
+      "label": "F181",
+      "mean_luma": 0.6419,
+      "near_black": 0.0,
+      "rect": [
+        513,
+        290,
+        509,
+        286
+      ],
+      "row": 1,
+      "time": 7.5
+    }
+  ],
+  "sheet": "/home/human/ai/games/dune-1/assets/sand_ray/anim_check.png"
+}

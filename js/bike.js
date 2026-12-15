@@ -5,6 +5,7 @@ const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const RIDER_SHIFT_MAX = 0.6;    // max lateral rider COG shift, m
 const LEAN_H = 0.7;             // effective bike+rider COG height, m
 const GRIP_MU = 1.5;            // tyre lateral friction coefficient on sand
+const LONG_MU = 1.05;           // longitudinal traction coefficient (sand/dirt)
 const BAL_KP = 1.5, BAL_KD = 0.6;
 const LEAN_TURN_MAX = 1.0;      // max lean-demand from cornering, rad
 const BAL_DAMP = 3.2;           // roll-rate damping from tyres / rider
@@ -21,6 +22,16 @@ function normAngle(a) {
 class Bike {
     constructor(scene, terrain) {
         this.terrain = terrain;
+        this.rayHerd = null;            // set by the game: solid sand-ray bodies
+        this._onRay = false;            // legacy alias of _onStruct
+        this._onStruct = false;         // standing on a solid support structure
+        this._stepOnStruct = false;
+        this._nearStruct = false;
+        this.wheelVel = 0;            // rear wheel rim speed, m/s (engine/brake driven)
+        this.frontWheelVel = 0;       // front wheel rolls with the surface
+        this.wheelSlip = 0;
+        this._platVel = new THREE.Vector3();
+        this._surfD = new THREE.Vector3();
         this.inCave = false; this._wasInCave = false;
         this._cq = {}; this._cqW = [{}, {}];
         this._caveN = new THREE.Vector3();
@@ -364,7 +375,7 @@ class Bike {
         g.add(this.bellyLight);
         this._lampMat = M.lamp;
         scene.add(g);
-        this.wheelRot = 0;
+        this.wheelRot = 0; this.wheelRotF = 0; this.wheelRotR = 0;
         const hd = new THREE.Vector3(1, 0, 0).cross(this.terrain.spawnDir).normalize();
         this.place(this.terrain.spawnDir, hd);
     }
@@ -391,6 +402,7 @@ class Bike {
             ? heading.clone().addScaledVector(dir, -heading.dot(dir)).normalize()
             : new THREE.Vector3(1, 0, 0).cross(dir).normalize();
         this.pitch = 0; this.roll = 0;
+        this.wheelVel = 0; this.frontWheelVel = 0; this.wheelSlip = 0;
         this.lean = 0; this.leanRate = 0; this.riderSide = 0;
         this._impact = 0;
         this._instab = 0; this._crashHint = 0; this._fallTimer = 0; this._landLock = 0;
@@ -444,8 +456,80 @@ class Bike {
         return out.normalize();
     }
 
+    // ---- support surface: terrain + solid sand-ray backs --------------------
+    // Same radial height-field interface as the planet, so suspension, landing,
+    // slopes and crashes automatically treat a ray's back as ridable ground.
+    // Any solid structure (sand ray, rock, platform...) can register itself
+    // in terrain.supports and provide the same radial support interface:
+    //   supportRadius(dir, refR, baseR) -> radius
+    //   supportNormal(dir, refR, baseR, out) -> bool
+    //   supportPlatformVel(dir, refR, baseR, out) -> bool (surface velocity)
+    // The bike then treats every support surface uniformly.
+    _supRef(refR) {
+        // +2 m reach: a flapping wing can rise above the chassis between
+        // frames; the suspension must still see it and push the bike up
+        // instead of dropping contact and switching to flight stabilisation.
+        return (refR !== undefined ? refR : this.pos.length()) + 2.0;
+    }
+    _bestSupport(dir, ref, baseR) {
+        const sups = this.terrain.supports;
+        if (!sups || !sups.length) return null;
+        let best = baseR, H = null;
+        for (let i = 0; i < sups.length; i++) {
+            const S = sups[i];
+            if (!S || typeof S.supportRadius !== 'function') continue;
+            const r = S.supportRadius(dir, ref, baseR);
+            if (r > best + 0.001) { best = r; H = S; }
+        }
+        return H ? { r: best, H } : null;
+    }
+    _surfR(dir, refR) {
+        const base = this.terrain.radiusAt(dir);
+        const hit = this._bestSupport(dir, this._supRef(refR), base);
+        return hit ? hit.r : base;
+    }
+    _surfRXYZ(x, y, z, refR) {
+        const len = Math.hypot(x, y, z) || 1;
+        const d = this._surfD;
+        d.set(x / len, y / len, z / len);
+        const base = this.terrain.radiusAt(d);
+        const ref = (refR !== undefined ? refR : len) + 2.0;
+        const hit = this._bestSupport(d, ref, base);
+        return hit ? hit.r : base;
+    }
+    _surfN(dir, out, refR) {
+        const base = this.terrain.radiusAt(dir);
+        const ref = this._supRef(refR);
+        const hit = this._bestSupport(dir, ref, base);
+        if (hit && typeof hit.H.supportNormal === 'function' && hit.H.supportNormal(dir, ref, base, out)) return out;
+        return this.terrain.normalAt(dir, out);
+    }
+    _surfNXYZ(x, y, z, out, refR) {
+        const len = Math.hypot(x, y, z) || 1;
+        const d = this._surfD;
+        d.set(x / len, y / len, z / len);
+        const base = this.terrain.radiusAt(d);
+        const ref = (refR !== undefined ? refR : len) + 2.0;
+        const hit = this._bestSupport(d, ref, base);
+        if (hit && typeof hit.H.supportNormal === 'function' && hit.H.supportNormal(d, ref, base, out)) return out;
+        return this.terrain.normalAtXYZ(x, y, z, out);
+    }
+    _surfVelAt(dir, refR, out) {
+        out.set(0, 0, 0);
+        const base = this.terrain.radiusAt(dir);
+        const ref = this._supRef(refR);
+        const hit = this._bestSupport(dir, ref, base);
+        if (!hit) return false;
+        if (typeof hit.H.supportPlatformVel === 'function') hit.H.supportPlatformVel(dir, ref, base, out);
+        return true;
+    }
+
     _step(h, input, weather, sandFX, t) {
         const T = this._tmp, terrain = this.terrain;
+        this._stepOnRay = false;
+        this._stepOnStruct = false;
+        this._nearStruct = false;
+        this._platVel.set(0, 0, 0);
         const caves = terrain.caves || null;
         let inCave = false;
         if (caves) {
@@ -459,12 +543,12 @@ class Bike {
         const rNow = this.pos.length();
         if (this._noCrash > 0) this._noCrash = Math.max(0, this._noCrash - h);
         const gEff = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
-        const altNow = rNow - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
+        const altNow = rNow - this._surfRXYZ(this.pos.x, this.pos.y, this.pos.z, rNow);
         // gravity always points to the planet centre (inside a loop `up` is
         // the wall normal, not the vertical!)
         this.vel.addScaledVector(this.pos, -gEff * h / rNow);
         if (this._wasInCave && !inCave) {
-            const gReset = terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
+            const gReset = this._surfRXYZ(this.pos.x, this.pos.y, this.pos.z, rNow);
             this._gndSm = gReset;
             this.groundSm[0] = gReset; this.groundSm[1] = gReset;
         }
@@ -508,7 +592,7 @@ class Bike {
         // slope, it only encodes latitude (that made traction depend on where
         // on the planet you were riding).
         const radial = T.rad.copy(this.pos).normalize();
-        terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n0);
+        this._surfNXYZ(this.pos.x, this.pos.y, this.pos.z, T.n0, rNow);
         const slopeAuth = inCave ? 1 : THREE.MathUtils.clamp(T.n0.dot(radial) * 1.7, 0.18, 1);
 
         // suspension raycasts
@@ -555,12 +639,17 @@ class Bike {
                 }
             } else {
             const wdir = T.wd.copy(wp).normalize();
-            const gyRaw = terrain.radiusAt(wdir);
+            const baseGy = terrain.radiusAt(wdir);
+            const gyRaw = this._surfR(wdir, this.pos.length());
+            if (gyRaw > baseGy + 0.05) {
+                this._stepOnStruct = true;
+                if (wp.length() - gyRaw < CFG.WHEEL_R + CFG.SUS_MAX + 1.2) this._nearStruct = true;
+            }
             // clearance is measured along the SURFACE NORMAL under this wheel,
             // not along the radial: on a slope the radial measure of the two
             // wheels differs from their real clearance, which kept lifting one
             // wheel off the ground (rear wheel in the air = no drive)
-            terrain.normalAt(wdir, T.nW);
+            this._surfN(wdir, T.nW);
             const gn = T.nW;
             // Ground under the wheel follows the raw surface field with a short
             // time low-pass instead of a climb-rate limiter: saddle-to-wall
@@ -646,20 +735,27 @@ class Bike {
             // points down, so it spontaneously flipped upside-down "toward
             // the ceiling" and steered around. In flight the attitude is the
             // rider's/ballistic; no wall normal is imposed.
-            let alignN = false;
+            let alignN = false, upRate = 14;
             if (contacts > 0 && this._caveN.lengthSq() > 1e-6) {
                 T.n.copy(this._caveN).normalize();
                 if (T.n.dot(this.up) > 0.15) alignN = true;
+            } else if (contacts === 0) {
+                // Free flight: gravity pulls "up" back toward radial outward
+                // (the planet centre is down). This makes the bike fall onto
+                // the tunnel floor instead of keeping the old wall/ceiling
+                // attitude and standing upside down on the next surface.
+                T.n.copy(this.pos).normalize();
+                alignN = true; upRate = 2.2;
             }
             if (alignN) {
                 this._upT = this._upT || new THREE.Vector3().copy(this.up);
-                this._upT.lerp(T.n, Math.min(1, 14 * h)).normalize();
-                this.up.lerp(this._upT, Math.min(1, 16 * h)).normalize();
+                this._upT.lerp(T.n, Math.min(1, upRate * h)).normalize();
+                this.up.lerp(this._upT, Math.min(1, upRate * 1.15 * h)).normalize();
             }
             this._slopeF += (0 - this._slopeF) * Math.min(1, 8 * h);
             this._slopeR += (0 - this._slopeR) * Math.min(1, 8 * h);
         } else if (anyContact && !this.crashed) {
-            terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n);
+            this._surfNXYZ(this.pos.x, this.pos.y, this.pos.z, T.n, this.pos.length());
             this._upT = this._upT || new THREE.Vector3().copy(this.up);
             this._upT.lerp(T.n, Math.min(1, 9 * h)).normalize();
             this.up.lerp(this._upT, Math.min(1, 12 * h)).normalize();
@@ -668,11 +764,11 @@ class Bike {
                 const invR = 1 / terrain.R;
                 const rad = T.n0.copy(this.pos).normalize();
                 const pr = this._tv.copy(rad);
-                const sF = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(fwdFlat, 1.2 * invR).normalize());
-                const sB = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(fwdFlat, -1.2 * invR).normalize());
+                const sF = this._surfR(this._tv2.copy(pr).addScaledVector(fwdFlat, 1.2 * invR).normalize(), this.pos.length());
+                const sB = this._surfR(this._tv2.copy(pr).addScaledVector(fwdFlat, -1.2 * invR).normalize(), this.pos.length());
                 const rgt = T.right;
-                const sR = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(rgt, 0.8 * invR).normalize());
-                const sL = terrain.radiusAt(this._tv2.copy(pr).addScaledVector(rgt, -0.8 * invR).normalize());
+                const sR = this._surfR(this._tv2.copy(pr).addScaledVector(rgt, 0.8 * invR).normalize(), this.pos.length());
+                const sL = this._surfR(this._tv2.copy(pr).addScaledVector(rgt, -0.8 * invR).normalize(), this.pos.length());
                 const slopeF = (sF - sB) / 2.4, slopeR = (sR - sL) / 1.6;
                 this._slopeF += (slopeF - this._slopeF) * Math.min(1, 8 * h);
                 this._slopeR += (slopeR - this._slopeR) * Math.min(1, 8 * h);
@@ -699,6 +795,11 @@ class Bike {
 
         // slope along heading (from smoothed wheel heights), low-passed so
         // voxel steps don't jerk the pitch target around
+        if (anyContact && this._stepOnStruct) {
+            const rdir = T.n0.copy(this.pos).normalize();
+            if (this._surfVelAt(rdir, this.pos.length(), this._platVel))
+                this._platVel.addScaledVector(this.up, -this._platVel.dot(this.up));
+        }
         const gpRaw = inCave ? 0 : Math.atan2(this.wheelGy[0] - this.wheelGy[1], CFG.WHEELBASE);
         this._gp += (gpRaw - this._gp) * Math.min(1, 6 * h);
         const groundPitch = this._gp;
@@ -739,6 +840,44 @@ class Bike {
                 this.lean = 0; this.leanRate = 0; this.riderSide = 0;
                 this._leanOver = 0;
                 this.pitchRate = 0;
+                if (inCave && caves) {
+                    // In a tunnel: stand the bike back up on the FLOOR of the
+                    // tube (the wall facing the planet centre). The nearest
+                    // segment axis point gives the local tunnel axis; the floor
+                    // is one tunnel radius toward the planet from it, with the
+                    // wall normal pointing back into the tube (= up).
+                    const q0 = caves.query(this.pos, this._cq);
+                    const A = this._rs1.set(q0.cx, q0.cy, q0.cz);
+                    if (A.lengthSq() < 1) A.copy(this.pos);
+                    const rd = this._rs2.copy(A).normalize();
+                    const qA = caves.query(A, this._cq);
+                    let rad = qA.air;
+                    if (!(rad > 1.5) || !isFinite(rad)) rad = 8;
+                    const restAir = CFG.WHEEL_R + CFG.SUS_REST + 0.12;
+                    this.pos.copy(A).addScaledVector(rd, -(rad - restAir));
+                    this.up.copy(rd);
+                    this._upT = this._upT || new THREE.Vector3();
+                    this._upT.copy(rd);
+                    this.heading.addScaledVector(this.up, -this.heading.dot(this.up));
+                    if (this.heading.lengthSq() < 1e-6) {
+                        this.heading.copy(this._rs1.set(1, 0, 0).cross(this.up));
+                        if (this.heading.lengthSq() < 1e-6) this.heading.set(0, 0, 1).cross(this.up);
+                    }
+                    this.heading.normalize();
+                    this.pitch = 0; this.roll = 0; this.lean = 0; this.leanRate = 0;
+                    this.riderSide = 0; this.pitchRate = 0; this.rotAcc = 0; this.yawRate = 0;
+                    this.weightShift = 0; this._wsVis = 0;
+                    this.vel.set(0, 0, 0);
+                    this.springF = 0; this.springVec.set(0, 0, 0);
+                    this.sink = 0; this.air = false; this.airTime = 0;
+                    this._leanOver = 0; this._impact = 0; this._instab = 0;
+                    this._crashHint = 0; this._fallTimer = 0; this._landLock = 0;
+                    this.groundTime = 0.3; this._noCrash = 1.0;
+                    this.contacts = [true, true];
+                    this.lens[0] = this.lens[1] = CFG.SUS_REST;
+                    this.prevLens[0] = this.prevLens[1] = CFG.SUS_REST;
+                    this.wheelGy[0] = this.wheelGy[1] = 0;
+                } else {
                 // Right the bike on the surface under it, then place it in a
                 // STABLE pose: snapped onto the sand (not left hovering where
                 // the crash threw it), with the COG/lean already at the
@@ -751,7 +890,7 @@ class Bike {
                 this._upT = this._upT || new THREE.Vector3();
                 this._upT.copy(T.n);
                 const pd2 = this._tv.copy(this.pos).normalize();
-                const gy2 = terrain.radiusAt(pd2);
+                const gy2 = this._surfR(pd2, this.pos.length());
                 const alt2 = this.pos.length();
                 const minR = gy2 + CFG.WHEEL_R + CFG.SUS_REST + 0.12;
                 if (Math.abs(alt2 - minR) > 0.2) this.pos.multiplyScalar(minR / alt2);
@@ -791,7 +930,7 @@ class Bike {
                     .addScaledVector(hd, Math.sin(aW)).normalize();
                 const rDir = this._rs2.copy(up).multiplyScalar(Math.cos(aW))
                     .addScaledVector(hd, -Math.sin(aW)).normalize();
-                const slopeP = Math.atan2(terrain.radiusAt(fDir) - terrain.radiusAt(rDir), CFG.WHEELBASE);
+                const slopeP = Math.atan2(this._surfR(fDir) - this._surfR(rDir), CFG.WHEELBASE);
                 this.pitch = slopeP; this._gp = slopeP;
                 // Seat the chassis so BOTH wheel probes are at (at least) rest
                 // suspension length. On a steep slope the front/rear ground
@@ -815,7 +954,7 @@ class Bike {
                     this.pos.addScaledVector(this.up, seatLen - minLen);
                 }
                 const pd3 = this._tv.copy(this.pos).normalize();
-                const gy3 = terrain.radiusAt(pd3);
+                const gy3 = this._surfR(pd3, this.pos.length());
                 this._gndSm = gy3;
                 for (let w2 = 0; w2 < 2; w2++) {
                     this.groundSm[w2] = gy2;
@@ -832,6 +971,7 @@ class Bike {
                 this._landLock = 0;
                 this.groundTime = 0.3;
                 this._noCrash = 1.0;   // don't re-count the settling touch as a crash
+                }
             }
         } else {
             // Pitch control. On the ground the chassis pitch is a KINEMATIC
@@ -871,7 +1011,7 @@ class Bike {
                 this.rotAcc += this.pitchRate * h;
                 // landing assist: level out gently when descending near the ground
                 const alt = this.pos.length()
-                    - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z)
+                    - this._surfRXYZ(this.pos.x, this.pos.y, this.pos.z, this.pos.length())
                     - CFG.WHEEL_R - CFG.SUS_MAX;
                 if (!inCave && alt < 1.2 && this.vel.dot(this.up) < 0) {
                     const miss = normAngle(this._gp - this.pitch);
@@ -899,7 +1039,19 @@ class Bike {
             const slopeSide = this._slopeR || 0;
             const slopeAng = Math.atan(slopeSide);
             const vFwdNow = this.vel.dot(fwdFlat);
-            const aMaxLat = GRIP_MU * gLat * (inCave ? 1 : weather.gripMul());
+            // In a tunnel, tyre friction is proportional to the REAL normal
+            // load (suspension force / weight). On the tunnel floor at rest
+            // that is ~1 g; on a side wall or ceiling with no load it is ~0,
+            // so gravity slides the bike down instead of gluing it there.
+            // Traction comes from the REAL normal load: the suspension force
+            // divided by weight. On a slope that is ~mg·cosθ, so gravity's
+            // component along the slope fights the engine and steep sand can
+            // not be climbed "glued"; in flips/airborne the load is zero.
+            const normalAcc = Math.max(0, this.springF) / CFG.MASS;
+            const loadF = anyContact ? Math.min(2.0, normalAcc / Math.max(0.1, gLat)) : 0;
+            const sandGrip = (!inCave && this.sink > 0.5) ? 0.7 : 1.0;
+            const gripSurf = loadF * (inCave ? 1 : weather.gripMul() * sandGrip);
+            const aMaxLat = GRIP_MU * gLat * gripSurf;
 
             // steering
             const speed = this.vel.length();
@@ -932,45 +1084,84 @@ class Bike {
             // available for drive/braking
             const longGrip = Math.max(0.3, Math.sqrt(Math.max(0, 1 - latUse * latUse)));
 
-            // engine + brake
-            const grip = inCave ? 1 : weather.gripMul() * (this.sink > 0.5 ? 0.7 : 1);
-            const n = T.n; terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, n);
-            const climb = THREE.MathUtils.clamp(1 - Math.abs(this._slopeF) * 1.1, 0.4, 1);
-            if (this.contacts[1] && input.throttle > 0 && this.vel.dot(fwdFlat) < CFG.TOP_SPEED) {
-                // slopeAuth (radial-relative) keeps the bike from powering up
-                // near-vertical faces without touching normal dune climbs
-                let drive = CFG.ENGINE_ACC * input.throttle * grip * climb * slopeAuth * longGrip;
-                if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
-                this.vel.addScaledVector(fwdP, drive * h);
-            }
-            // Shift = BOOST with a tank: drains while it burns, refills while
-            // coasting. It cannot be restarted on fumes (needs BOOST_MIN), so
-            // tap-boosting forever is not possible and the bar actually means
-            // something.
-            // hysteresis: an empty tank locks the boost until it has refilled
-            // to 2.5x the minimum, otherwise holding Shift just sputtered
+            // engine + brake act on the WHEEL; tyre slip against the
+            // support surface is the only force that pushes the chassis.
+            // The wheel has its own (small) rotational inertia: engine torque
+            // revs it with the gas, tyre force reacts back on it, the brake
+            // locks it. This works identically on terrain, tunnel or a
+            // moving structure (no special cases).
+            const WHEEL_EQ = 0.25;      // wheel+drivetrain equivalent mass / bike mass
+            const n = T.n; this._surfNXYZ(this.pos.x, this.pos.y, this.pos.z, n, this.pos.length());
+            const vRelF = this.vel.dot(fwdFlat) - this._platVel.dot(fwdFlat);
+            let wheelV = this.wheelVel || 0;
+            const engineOn = input.throttle > 0 && vRelF < CFG.TOP_SPEED;
+            // boost tank logic
             if (this.boostFuel <= 0) this._boostLock = true;
             if (this._boostLock && this.boostFuel > CFG.BOOST_MIN * 2.5) this._boostLock = false;
             const canBoost = input.boost > 0 && !this._boostLock && this.contacts[1]
-                && this.boostFuel > 0 && this.vel.dot(fwdFlat) < CFG.BOOST_SPEED;
+                && this.boostFuel > 0 && vRelF < CFG.BOOST_SPEED && wheelV < CFG.BOOST_SPEED;
+            let drive = 0;
+            if (engineOn && wheelV < CFG.TOP_SPEED) {
+                drive += CFG.ENGINE_ACC * input.throttle;
+                if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
+            }
             if (canBoost) {
-                let bd = CFG.BOOST_ACC * slopeAuth * grip * longGrip;
+                let bd = CFG.BOOST_ACC;
                 if (this.pitch > 0.5) bd *= 0.5;
-                this.vel.addScaledVector(fwdP, bd * h);
+                drive += bd;
                 this.boostFuel = Math.max(0, this.boostFuel - CFG.BOOST_DRAIN * h);
                 this.boosting = true;
             } else {
                 this.boosting = false;
-                // recharges faster when not asking for boost at all
                 const rate = input.boost ? 0.4 : 1;
                 this.boostFuel = Math.min(1, this.boostFuel + CFG.BOOST_RECHARGE * rate * h);
             }
+            const braking = input.brake > 0;
+            // longitudinal tyre force from the CURRENT slip
+            let aTire = 0;
+            if (anyContact) {
+                const slip = wheelV - vRelF;
+                const aMaxLong = LONG_MU * gLat * gripSurf * longGrip;
+                aTire = THREE.MathUtils.clamp(slip * 4, -aMaxLong, aMaxLong);
+                this.vel.addScaledVector(fwdP, aTire * h);
+                this.wheelSlip = slip;
+            } else {
+                this.wheelSlip = 0;
+            }
+            // wheel angular dynamics
+            if (braking) {
+                // brake torque on the light wheel: locks it almost at once;
+                // once locked it cannot spin backwards
+                const bdec = (CFG.BRAKE_ACC / WHEEL_EQ) * input.brake * longGrip * h;
+                wheelV = wheelV > 0 ? Math.max(0, wheelV - bdec) : Math.min(0, wheelV + bdec);
+                if (anyContact && Math.abs(wheelV) < 0.3) wheelV = 0;
+            } else if (input.throttle > 0 || canBoost || input.boost > 0) {
+                // throttle held even at the rev limiter: the wheel stays
+                // driven (no artificial free-roll back to road speed)
+                wheelV += (drive - aTire) * h / WHEEL_EQ;
+            } else if (anyContact) {
+                // free-rolling wheel follows the surface-relative speed
+                wheelV += (vRelF - wheelV) * Math.min(1, 12 * h);
+            } else {
+                // in flight the rear wheel spins down slowly (engine free revs)
+                wheelV += (0 - wheelV) * Math.min(1, 0.7 * h);
+            }
+            const wCap = Math.max(CFG.BOOST_SPEED, CFG.TOP_SPEED) * 1.12;
+            wheelV = THREE.MathUtils.clamp(wheelV, -wCap, wCap);
+            this.wheelVel = wheelV;
+            // front wheel: free rolling (lock it under braking when grounded)
+            if (braking && anyContact) {
+                const fdec = (CFG.BRAKE_ACC / WHEEL_EQ) * input.brake * h;
+                this.frontWheelVel = this.frontWheelVel > 0
+                    ? Math.max(0, this.frontWheelVel - fdec)
+                    : Math.min(0, this.frontWheelVel + fdec);
+            } else if (anyContact) {
+                this.frontWheelVel += (vRelF - this.frontWheelVel) * Math.min(1, 12 * h);
+            } else {
+                this.frontWheelVel += (0 - this.frontWheelVel) * Math.min(1, 0.5 * h);
+            }
             const velH = T.velH.copy(this.vel).addScaledVector(this.up, -this.vel.dot(this.up));
             const vLen = velH.length();
-            if (input.brake > 0 && anyContact) {
-                const dec = Math.min(CFG.BRAKE_ACC * input.brake * longGrip * h, vLen);
-                if (vLen > 0.01) this.vel.addScaledVector(velH.normalize(), -dec);
-            }
             // drag: aero + rolling + sinking into soft sand. Climbing through
             // sand is much less efficient than rolling on the flat: the tyres
             // plough a berm, so uphills cost extra energy proportional to the
@@ -1053,10 +1244,11 @@ class Bike {
             // Low-speed foot dab: a rider puts a boot down / paddles to keep
             // the bike up when nearly stopped. It stiffens the balance and
             // widens the recoverable lean envelope; it does not help at speed.
+            const planted = anyContact || (this._nearStruct && this._stepOnStruct && this.groundTime > 0);
             const footDown = anyContact && this.vel.length() < 5.0 && !this.crashed;
             const touching = this._landLock > 0 && !footDown;
             let leanRateAcc;
-            if (anyContact) {
+            if (planted) {
                 // right after touchdown the rider is absorbing the hit, not
                 // magically correcting the roll: auto-balance is much weaker
                 // for a moment, so the attitude prepared in flight matters.
@@ -1069,58 +1261,97 @@ class Bike {
                 leanRateAcc = K * (targetLean - this.lean) - C * this.leanRate + shiftTorque;
             } else {
                 // In flight the bike does NOT straighten vertically. The
-                // rider prepares the lean for the PREDICTED LANDING POINT:
-                // ballistic time of flight from the velocity vector, point
-                // where the trajectory meets the sphere, and the surface
-                // normal/side slope there. Roll inertia is kept (mild damping),
-                // Q/E adds body shift.
+                // rider prepares the attitude for the PREDICTED LANDING POINT:
+                // exact radial ballistic time (not "velocity · up" — the
+                // chassis can be rolled/pitched), iterated against the real
+                // support height at the landing spot (terrain OR a structure
+                // like a sand ray), then the landing surface normal is
+                // evaluated and expressed in the bike's transported frame
+                // (yaw + pitch), so landing longitudinally vs transversely
+                // relative to the slope gives the correct lean demand.
                 this.riderSide += (manualSide - this.riderSide) * Math.min(1, 4 * h);
                 const rAir = this.pos.length();
                 const gAir = CFG.G * (terrain.R / rAir) * (terrain.R / rAir);
                 const radA = this._airRad.copy(this.pos).normalize();
-                const altA = Math.max(0, rAir
-                    - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z)
-                    - (CFG.WHEEL_R + CFG.SUS_REST));
-                const vN = this.vel.dot(this.up);            // + up
-                let tAir = (vN + Math.sqrt(Math.max(0, vN * vN + 2 * gAir * altA))) / gAir;
-                tAir = THREE.MathUtils.clamp(tAir, 0.05, 2.5);
-                const vH = this._airVH.copy(this.vel).addScaledVector(radA, -this.vel.dot(radA));
-                const land = this._airLand.copy(radA);
+                const vRad = this.vel.dot(radA);
+                const vH = this._airVH.copy(this.vel).addScaledVector(radA, -vRad);
                 const vhLen = vH.length();
-                if (vhLen > 0.1) {
-                    const arc = Math.min(0.6, vhLen * tAir / terrain.R);
-                    land.multiplyScalar(Math.cos(arc))
-                        .addScaledVector(vH, Math.sin(arc) / vhLen).normalize();
+                const vhDir = vhLen > 0.1
+                    ? (this._airVhDir || (this._airVhDir = new THREE.Vector3())).copy(vH).multiplyScalar(1 / vhLen)
+                    : null;
+                const land = this._airLand.copy(radA);
+                let tAir = 0.2, landSurf = rAir - (CFG.WHEEL_R + CFG.SUS_REST);
+                for (let it = 0; it < 3; it++) {
+                    if (vhDir) {
+                        const arc = Math.min(0.8, vhLen * tAir / terrain.R);
+                        land.copy(radA).multiplyScalar(Math.cos(arc))
+                            .addScaledVector(vhDir, Math.sin(arc)).normalize();
+                    } else land.copy(radA);
+                    landSurf = this._surfR(land, rAir + 4);
+                    const drop = rAir - (landSurf + CFG.WHEEL_R + CFG.SUS_REST);
+                    const disc = vRad * vRad + 2 * gAir * drop;
+                    if (disc <= 0) { tAir = 0.06; break; }
+                    tAir = THREE.MathUtils.clamp((vRad + Math.sqrt(disc)) / gAir, 0.04, 3.0);
                 }
-                // Heading transported to the landing point (tangent to the
-                // sphere there), then the side slope is sampled with the SAME
-                // convention as _slopeR on the ground: heights ±0.8 m across
-                // the heading. (Going through normalAt's radial-projection
-                // underestimates the slope.)
-                const hdL = this._airHd.copy(this.heading)
-                    .addScaledVector(land, -this.heading.dot(land));
-                if (hdL.lengthSq() < 1e-6) hdL.copy(this._rs1.set(1, 0, 0).cross(land));
-                hdL.normalize();
-                const sideL = this._airSide.crossVectors(land, hdL).normalize();
-                const epsS = 0.8 / terrain.R;
-                const cE = Math.cos(epsS), sE = Math.sin(epsS);
-                const dR = this._rs1.copy(land).multiplyScalar(cE)
-                    .addScaledVector(sideL, sE).normalize();
-                const hR = terrain.radiusAt(dR);
-                const dL = this._rs1.copy(land).multiplyScalar(cE)
-                    .addScaledVector(sideL, -sE).normalize();
-                const hLt = terrain.radiusAt(dL);
-                const slopeLand = Math.atan((hR - hLt) / 1.6);
-                // Lateral roll only is automatic: aim it at the side slope
-                // in the predicted landing point. Pitch stays with the rider
-                // (weight shift), so no forward-slope computation is needed.
-                const airTarget = slopeLand + manualSide * 0.35;
+                // landing point surface normal (includes solid structures)
+                const lp = this._airLandPos || (this._airLandPos = new THREE.Vector3());
+                lp.copy(land).multiplyScalar(landSurf);
+                const nLand = this._airN || (this._airN = new THREE.Vector3());
+                this._surfNXYZ(lp.x, lp.y, lp.z, nLand, rAir + 4);
+                // transport the bike's CURRENT orientation to the landing
+                // point: heading, pitched wheelbase axis (pitch) and up
+                const qT = this._airQ || (this._airQ = new THREE.Quaternion());
+                qT.setFromUnitVectors(radA, land);
+                const fwdT = this._airFwdT || (this._airFwdT = new THREE.Vector3());
+                fwdT.copy(fwdP).applyQuaternion(qT);
+                fwdT.addScaledVector(land, -fwdT.dot(land));
+                if (fwdT.lengthSq() < 1e-5) {
+                    fwdT.copy(this.heading).applyQuaternion(qT);
+                    fwdT.addScaledVector(land, -fwdT.dot(land));
+                }
+                if (fwdT.lengthSq() < 1e-6) fwdT.copy(this._rs1.set(1, 0, 0).cross(land));
+                fwdT.normalize();
+                // Use the SAME slope convention as the grounded physics
+                // (_slopeR): right = surface-normal × heading, sample the
+                // support height ±0.8 m along that right vector at the
+                // predicted landing spot. This guarantees the flight lean
+                // target has the same sign as the ground equilibrium (the
+                // normal-based formula gave the opposite sign on many slopes).
+                const fwdS = this._airFwdS || (this._airFwdS = new THREE.Vector3());
+                fwdS.copy(fwdT).addScaledVector(nLand, -fwdT.dot(nLand));
+                if (fwdS.lengthSq() < 1e-6) fwdS.copy(this.heading).addScaledVector(nLand, -this.heading.dot(nLand));
+                if (fwdS.lengthSq() < 1e-6) fwdS.copy(this._rs1.set(1, 0, 0).cross(nLand));
+                fwdS.normalize();
+                const sideL = this._airSide.crossVectors(nLand, fwdS).normalize();
+                const rLand = landSurf + CFG.WHEEL_R + CFG.SUS_REST;
+                const epsL = 0.8 / terrain.R;
+                const cE2 = Math.cos(epsL), sE2 = Math.sin(epsL);
+                const dR2 = this._rs1.copy(land).multiplyScalar(cE2)
+                    .addScaledVector(sideL, sE2).normalize();
+                const hR2 = this._surfR(dR2, rLand);
+                const dL2 = this._rs1.copy(land).multiplyScalar(cE2)
+                    .addScaledVector(sideL, -sE2).normalize();
+                const hL2 = this._surfR(dL2, rLand);
+                const slopeLand = Math.atan((hR2 - hL2) / 1.6);
+                // how longitudinal the touchdown is (wheelbase vs ground track)
+                let longK = 1;
+                if (vhDir) {
+                    const velL = this._airVelL || (this._airVelL = new THREE.Vector3());
+                    velL.copy(vhDir).applyQuaternion(qT);
+                    velL.addScaledVector(land, -velL.dot(land));
+                    if (velL.lengthSq() > 1e-6) longK = Math.abs(fwdT.dot(velL.normalize()));
+                }
+                // lateral roll only is automatic; pitch stays with the rider.
+                // Sideways touchdown reduces automatic roll authority so the
+                // rider does not get a fake "upright" target when the bike is
+                // actually landing across the slope.
+                const airTarget = slopeLand * (0.35 + 0.65 * longK) + manualSide * 0.35;
                 leanRateAcc = 14.0 * (airTarget - this.lean) - 6.5 * this.leanRate;
             }
             this.leanRate = THREE.MathUtils.clamp(this.leanRate + leanRateAcc * h, -6, 6);
             this.lean += this.leanRate * h;
             this.roll = -this.lean;             // visual convention (roll>0 = -side)
-            if (anyContact && !this.crashed && !inCave) {
+            if (anyContact && !this.crashed) {
                 // Continuous loss-of-balance instead of a hard threshold:
                 // from 85% of the lean limit upward the instability builds
                 // proportionally; if the rider/centrifugal balance recovers
@@ -1129,12 +1360,16 @@ class Bike {
                 const soft = footDown ? LEAN_TIP * 1.00 : LEAN_TIP * 0.95;
                 const tipEff = footDown ? LEAN_TIP * 1.35 : LEAN_TIP;
                 const spanL = tipEff - soft;
+                const pWrapped = Math.abs(normAngle(this.pitch));
+                const pBad = pWrapped > 1.3 ? 1 : 0;
                 const eBal = Math.max(0,
                     (Math.abs(this.lean) - soft) / spanL,
-                    (Math.abs(targetLean) - soft) / spanL);
+                    (Math.abs(targetLean) - soft) / spanL,
+                    pBad);
                 if (eBal > 0) {
                     this._instab += eBal * 2.0 * h;
-                    this._crashHint = this.lean > 0 ? -1 : 1;
+                    this._crashHint = (pBad && Math.abs(this.lean) < 0.35)
+                        ? (this.roll >= 0 ? -1 : 1) : (this.lean > 0 ? -1 : 1);
                 } else {
                     this._instab = Math.max(0, this._instab - 1.2 * h);
                 }
@@ -1192,7 +1427,23 @@ class Bike {
             // creep downhill or get blown away by the storm wind. Fine sand /
             // tyres hold it while the tangent speed is small; once moving
             // faster than walking pace normal rolling physics takes over.
-            if (anyContact && !input.throttle && !input.brake && !input.boost && !input.hop) {
+            if (anyContact && this._stepOnStruct) {
+                // support surface tangential coupling (static friction of the
+                // tyres against a moving structure; terrain has zero velocity
+                // and uses the sand static hold below)
+                const rel = T.velH.copy(this.vel).sub(this._platVel);
+                rel.addScaledVector(this.up, -rel.dot(this.up));
+                const rs = rel.length();
+                if (rs > 1e-4) {
+                    const driving = input.throttle > 0 || input.boost > 0;
+                    const brakingP = input.brake > 0;
+                    let k = driving ? 1.2 : (brakingP ? 2.5 : 10);
+                    const parkedP = !driving && !brakingP && !input.hop;
+                    if (parkedP && rs < 2.5) k = Math.max(k, (CFG.G + 2.5) / Math.max(rs, 0.4));
+                    this.vel.addScaledVector(rel, -Math.min(1, k * h));
+                }
+            }
+            if (anyContact && !this._stepOnStruct && !input.throttle && !input.brake && !input.boost && !input.hop) {
                 const vt = T.velH.copy(this.vel)
                     .addScaledVector(this.up, -this.vel.dot(this.up));
                 const vs = vt.length();
@@ -1235,7 +1486,7 @@ class Bike {
         // faster than a hard clamp (that made the bike ride on invisible
         // stilts), but a short low-pass keeps steps from teleporting it.
         const pd = this._tv.copy(this.pos).normalize();
-        const gRaw = terrain.radiusAt(pd);
+        const gRaw = this._surfR(pd, this.pos.length());
         const alt = this.pos.length();
         if (gRaw < this._gndSm) this._gndSm = gRaw;
         else this._gndSm += (gRaw - this._gndSm) * Math.min(1, 20 * h);
@@ -1264,7 +1515,7 @@ class Bike {
             // reflected the (horizontal) inward velocity and the bike bounced
             // off a wall it should have slid down.
             const nG = T.nW;
-            terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, nG);
+            this._surfNXYZ(this.pos.x, this.pos.y, this.pos.z, nG, this.pos.length());
             const vn = this.vel.dot(nG);          // < 0 = moving into the surface
             if (vn < 0) {
                 const impact = -vn;
@@ -1323,7 +1574,7 @@ class Bike {
             if (this.stuckTime > 2) {
                 this.stuckTime = 0;
                 this.pos.addScaledVector(this.up, 1.6);
-                this._gndSm = terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z);
+                this._gndSm = this._surfRXYZ(this.pos.x, this.pos.y, this.pos.z, this.pos.length());
                 this.vel.copy(fwdFlat).multiplyScalar(2);
                 this.pitch = groundPitch; this.roll = 0; this.pitchRate = 0;
             }
@@ -1349,8 +1600,19 @@ class Bike {
         } else if (this.air) {
             this.air = false;
             if (inCave) {
-                // inside a tunnel there is no topple/landing crash: the walls hold the bike
                 this.pitchRate = 0; this.rotAcc = 0;
+                // a flip or a sideways landing on the tunnel wall is a fall:
+                // the rider goes down, then rights the bike on the tube floor
+                const pW = Math.abs(normAngle(this.pitch));
+                const badAtt = pW > 1.25 || Math.abs(this.lean) > LEAN_TIP * 0.95;
+                if (!this.crashed && this._noCrash <= 0 && badAtt) {
+                    this.crashed = true; this.crashTimer = 1.4;
+                    this.crashDir = this.lean >= 0 ? -1 : 1;
+                    this.vel.multiplyScalar(0.25);
+                    this._instab = 0; this._fallTimer = 0;
+                    this.events.push({ type: 'crash', topple: this.crashDir,
+                                       side: Math.abs(this.lean) > 0.8, harsh: true, instab: 1 });
+                }
             } else {
             // --- balance on touchdown --------------------------------------
             // The bike stays up only while its centre of gravity is above the
@@ -1364,7 +1626,7 @@ class Bike {
             for (let k = 0; k < 2; k++) {
                 const wd = L2.wd.copy(L2.wp.copy(this.pos)
                     .addScaledVector(fwdP, CFG.WHEELBASE * 0.5 * (k === 0 ? 1 : -1))).normalize();
-                (k === 0 ? L2.f : L2.r).copy(wd).multiplyScalar(terrain.radiusAt(wd));
+                (k === 0 ? L2.f : L2.r).copy(wd).multiplyScalar(this._surfR(wd, this.pos.length()));
             }
             L2.ax.copy(L2.f).sub(L2.r);
             const span = L2.ax.length();
@@ -1475,15 +1737,23 @@ class Bike {
             }
         }
         this._wasInCave = inCave;
+        this._onStruct = this._stepOnStruct;
+        this._onRay = this._onStruct;
     }
 
     update(dt, input, weather, sandFX) {
         const sub = 3, h = dt / sub;
         for (let s = 0; s < sub; s++) this._step(h, input, weather, sandFX);
-        this.speedKmh = this.vel.length() * 3.6;
+        // Speed shown to the rider / used for wheel spin is relative to the
+        // surface under him: standing parked on a gliding sand ray means the
+        // wheels do NOT roll even though the ray carries the bike at ~10 m/s.
+        const rv = this._relVel || (this._relVel = new THREE.Vector3());
+        rv.copy(this.vel);
+        if (this._onStruct) rv.sub(this._platVel);
+        this.speedKmh = rv.length() * 3.6;
         this._updateMesh(dt);
         if (this._impact > 3) this._impactDeform(sandFX);
-        if (sandFX && !this.inCave && (!this.crashed || this.vel.length() > 0.5)) this._wheelFX(dt, input, sandFX);
+        if (sandFX && !this.inCave && !this._onStruct && (!this.crashed || this.vel.length() > 0.5)) this._wheelFX(dt, input, sandFX);
     }
 
     // A hard impact digs a crater with a pushed-up sand collar in the
@@ -1496,6 +1766,7 @@ class Bike {
         this._impact = 0;
         const terrain = this.terrain;
         if (!terrain || !terrain.deformSand) return;
+        if (this._onStruct) return;     // solid structure: no sand crater below
         // radius scales with the terrain cell so the crater is always
         // sampled by at least one grid corner (coarse LOD included)
         const cellArc = (terrain.R * Math.PI / 2) / (terrain.N - 1);
@@ -1666,11 +1937,12 @@ class Bike {
                 this._aim(this._forkSliders[k], tx, sy, tz, bx, fy, bz);
             }
         }
-        const spd = this.vel.length();
-        this.wheelRot += spd / CFG.WHEEL_R * dt * (this.contacts[1] ? 1 : 0.6);
+        this.wheelRotF += (this.frontWheelVel || 0) / CFG.WHEEL_R * dt;
+        this.wheelRotR += (this.wheelVel || 0) / CFG.WHEEL_R * dt;
+        this.wheelRot = this.wheelRotR;
         this.wheelF.rotation.y = steerAng;
-        this.wheelF.rotation.x = this.wheelRot;
-        this.wheelR.rotation.x = this.wheelRot;
+        this.wheelF.rotation.x = this.wheelRotF;
+        this.wheelR.rotation.x = this.wheelRotR;
         this.bar.rotation.y = -st * 0.32;
         if (this._boostFlame) {
             const bv = this.boostVis || 0;

@@ -49,8 +49,14 @@ ok('not every worm surfacing creates a passage',
    'open=' + cav.openEntrances.length + ' closed=' + cav.closedVents.length);
 let mouthOk = true, ventSolid = true;
 for (const e of cav.openEntrances) {
-    const q = cav.query(e.mouth, {});
-    if (!(q.air > 2)) mouthOk = false;
+    const sysE = cav.systems[e.sys];
+    const mainE = sysE.paths.find(p => p.main) || sysE.paths[0];
+    let found = false;
+    for (const p of mainE.pts) {
+        const q = cav.query(p, {});
+        if (q.air > 1) { found = true; break; }
+    }
+    if (!found || !e.pits || !e.pits.length) mouthOk = false;
 }
 for (const v of cav.closedVents) {
     const surf = planet.radiusAt(v.dir);
@@ -182,7 +188,7 @@ ok('too slow -> bike does not loop (falls off the wall)', slow.deg < 60 && !slow
             w.depth += (depth - w.depth) * 0.1;
             const sGy = pl2.baseRadiusAt(w.dir);
             w.trail[0].sGy = sGy;
-            w.trail[0].cRad = sGy + 0.42 * w.radius - w.depth;
+            w.trail[0].cRad = sGy + 0.14 * w.radius - w.depth;
             cv2.wormDig(w);
         }
     };
@@ -191,10 +197,18 @@ ok('too slow -> bike does not loop (falls off the wall)', slow.deg < 60 && !slow
         stepDepth(dep, 36);
     }
     const d = cv2.dyn;
-    ok('worm mines live cave tunnels as it digs',
-       d.segs.length > 80 && d.rings > 80 && d.mesh &&
-       d.geo.drawRange.count > 300, 'segs=' + d.segs.length + ' rings=' + d.rings +
-       ' draw=' + (d.geo ? d.geo.drawRange.count : 0));
+    ok('worm mines live cave tunnels as voxels (not polygons)',
+       d.segs.length > 80 && d.field.size > 500 && d.meshCount > 0 &&
+       d.totalVerts > 300 && d.totalFaces > 50,
+       'segs=' + d.segs.length + ' cells=' + d.field.size + ' chunks=' + d.meshCount +
+       ' verts=' + d.totalVerts + ' faces=' + (d.totalFaces | 0));
+    // orientation colours: dark floor, spice ceiling
+    const ccTop = cv2._caveColor(100, 0, 0, -1, 0, 0, 100);   // inward normal points planetward = ceiling
+    const ccBot = cv2._caveColor(100, 0, 0, 1, 0, 0, 100);    // inward normal points outward = floor
+    ok('cave voxels: floor dark, ceiling spice-coloured',
+       ccTop[0] > ccTop[1] && ccTop[1] > ccTop[2] && ccTop[0] > 0.6 &&
+       ccBot[0] < ccTop[0] * 0.5 && ccBot[1] < ccTop[1] * 0.5,
+       'top=' + ccTop.map(x => x.toFixed(2)).join(',') + ' bottom=' + ccBot.map(x => x.toFixed(2)).join(','));
     ok('not every worm dive opens a surface passage',
        d.dives >= 3 && d.openDives >= 1 && d.sealedDives >= 1 &&
        d.openDives < d.dives,
@@ -209,10 +223,9 @@ ok('too slow -> bike does not loop (falls off the wall)', slow.deg < 60 && !slow
     ok('live tunnel has open SDF air inside', dynAir);
     const ent = d.entrances[0];
     if (ent) {
-        cv2.query(ent.mouth, qq);
-        const lowered = pl2.radiusAt(ent.dir) < pl2.R + pl2.hMax; // heights changed
-        ok('open worm dive connects to the surface', qq.air > 0.5 && lowered,
-           'air=' + qq.air.toFixed(2));
+        cv2.query(ent.inside, qq);
+        ok('open worm dive connects to the surface', qq.air > 0.5 && ent.r > 8,
+           'air=' + qq.air.toFixed(2) + ' r=' + ent.r.toFixed(1));
     } else {
         ok('open worm dive connects to the surface', false, 'no open entrance');
     }
@@ -227,6 +240,82 @@ ok('too slow -> bike does not loop (falls off the wall)', slow.deg < 60 && !slow
     } else {
         ok('sealed worm dive has solid roof (no passage)', false, 'no sealed dive');
     }
+}
+
+// ---- cave steering: no auto-turn, rider can steer both ways --------------
+{
+    const sys0 = cav.systems[0], pth = sys0.paths[0];
+    const rideSteer = (steer) => {
+        const i = 18;
+        const P = pth.pts[i], P2 = pth.pts[i + 1], P0 = pth.pts[i - 1];
+        const radial = P.clone().normalize();
+        const head = P2.clone().sub(P0).normalize();
+        head.addScaledVector(radial, -head.dot(radial)).normalize();
+        const bottom = P.clone().addScaledVector(radial, -(sys0.R_T - 1.1));
+        const q = cav.query(bottom, {});
+        bike.pos.copy(bottom);
+        bike.vel.copy(head).multiplyScalar(9);
+        const up = new THREE.Vector3(q.nx, q.ny, q.nz);
+        bike.up.copy(up); bike._upT = up.clone(); bike.heading.copy(head);
+        bike.pitch = 0; bike.roll = 0; bike.lean = 0; bike.leanRate = 0; bike.pitchRate = 0; bike.yawRate = 0;
+        bike.contacts = [true, true]; bike.lens = [CFG.SUS_REST, CFG.SUS_REST];
+        bike.prevLens = [CFG.SUS_REST, CFG.SUS_REST]; bike.groundSm = [0, 0]; bike.wheelGy = [0, 0];
+        bike.air = false; bike.airTime = 0; bike.crashed = false; bike.crashTimer = 0;
+        bike._noCrash = 100; bike.groundTime = 0.3; bike._wasInCave = false; bike.inCave = false; bike.stuckTime = 0;
+        const input = { throttle: 0.35, brake: 0, steer, lean: 0, hop: false, boost: 0 };
+        let inC = 0, nan = false;
+        for (let k = 0; k < 90; k++) {
+            bike.update(1 / 60, input, weather, null);
+            if (bike.inCave) inC++;
+            if (!isFinite(bike.pos.x + bike.vel.length() + bike.heading.x)) nan = true;
+        }
+        const hd0 = head.clone().addScaledVector(radial, -head.dot(radial)).normalize();
+        const hd2 = bike.heading.clone().addScaledVector(radial, -bike.heading.dot(radial)).normalize();
+        const ang = Math.acos(Math.max(-1, Math.min(1, hd0.dot(hd2)))) * 180 / Math.PI;
+        const side = new THREE.Vector3().crossVectors(radial, head);
+        const signed = Math.atan2(hd2.dot(side), hd2.dot(hd0)) * 180 / Math.PI;
+        return { ang, signed, inC, nan, crashed: bike.crashed };
+    };
+    const s0 = rideSteer(0), sp = rideSteer(1), sn = rideSteer(-1);
+    ok('cave steering: bike does not turn by itself',
+       s0.ang < 3 && s0.inC === 90 && !s0.nan,
+       'no-steer turn=' + s0.ang.toFixed(1) + '° inCave=' + s0.inC);
+    ok('cave steering: rider turns left/right',
+       sp.ang > 25 && sn.ang > 25 && sp.signed * sn.signed < 0 && sp.inC === 90 && sn.inC === 90 &&
+       !sp.nan && !sn.nan,
+       '+' + sp.signed.toFixed(0) + '° / ' + sn.signed.toFixed(0) + '°');
+}
+
+// ---- cave fall: upside-down drop crashes and self-rights on the tube floor --
+{
+    const sysC = cav.systems[0], pathC = sysC.paths[0];
+    const P = pathC.pts[18].clone(), radial = P.clone().normalize(), R = pathC.radii[18];
+    const tang = pathC.pts[19].clone().sub(pathC.pts[17]).normalize();
+    tang.addScaledVector(radial, -tang.dot(radial)).normalize();
+    bike.pos.copy(P); bike.vel.set(0, 0, 0);
+    const upset = radial.clone().multiplyScalar(-1);
+    bike.up.copy(upset); bike._upT = upset.clone(); bike.heading.copy(tang);
+    bike.pitch = Math.PI; bike.roll = 0; bike.lean = 0; bike.leanRate = 0;
+    bike.pitchRate = 0; bike.yawRate = 0;
+    bike.contacts = [false, false]; bike.lens = [CFG.SUS_MAX, CFG.SUS_MAX];
+    bike.prevLens = [CFG.SUS_MAX, CFG.SUS_MAX]; bike.groundSm = [0, 0]; bike.wheelGy = [0, 0];
+    bike.air = true; bike.airTime = 0.5; bike.crashed = false; bike.crashTimer = 0;
+    bike._noCrash = 0; bike.groundTime = 0; bike._wasInCave = false; bike.inCave = false; bike.stuckTime = 0;
+    bike.events.length = 0;
+    let crashEv = false, crashedEver = false, nan = false;
+    const inp = { throttle: 0, brake: 0, steer: 0, lean: 0, hop: false, boost: 0 };
+    for (let k = 0; k < 300; k++) {
+        bike.update(1 / 60, inp, weather, null);
+        if (bike.crashed) crashedEver = true;
+        if (bike.events.some(e => e.type === 'crash')) { crashEv = true; bike.events.length = 0; }
+        if (!isFinite(bike.pos.x + bike.up.x + bike.pitch)) nan = true;
+    }
+    const qEnd = cav.query(bike.pos, {});
+    const upDot = bike.up.dot(bike.pos.clone().normalize());
+    ok('cave fall/flip: crash event fires and bike rights itself on the floor',
+       crashEv && crashedEver && !bike.crashed && !nan &&
+       upDot > 0.8 && qEnd.air > 0.7 && qEnd.air < 2.6,
+       'crash=' + crashEv + ' finalUp·grav=' + upDot.toFixed(2) + ' air=' + qEnd.air.toFixed(2));
 }
 
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');

@@ -57,16 +57,17 @@
                        background: #120c06; color: #e8c890; text-align: center;
                        font-family: 'Courier New', monospace; }
     #start { display: none; cursor: pointer; }
-    #start h1 { font-size: 42px; letter-spacing: 4px; color: #ffb850;
-                text-shadow: 4px 4px 0 #401c00; margin: 0 0 8px; }
+    #start h1 { margin: 0 0 10px; line-height: 0; }
+    #title3d { display: block; width: min(88vw, 680px); height: auto;
+               image-rendering: pixelated; image-rendering: crisp-edges; }
     #start p { margin: 4px; font-size: 16px; }
-    #start .keys { margin-top: 18px; font-size: 14px; line-height: 1.7; opacity: 0.9; }
+    #start .keys { margin-top: 18px; font-size: 14px; line-height: 1.7; opacity: 0.9;
+                    text-align: left; }
     #start .go { margin-top: 24px; font-size: 20px; color: #ffd070; animation: blink 1.2s infinite; }
     .pitch { margin: 14px 0 2px; font-size: 15px; color: #ffd070; letter-spacing: 0.5px; }
     ul.pitchlist { list-style: none; margin: 4px 0 0; padding: 0; display: inline-block;
                    text-align: left; font-size: 14px; line-height: 1.55; color: #e8c890; }
     ul.pitchlist li::before { content: '— '; color: #ffb850; }
-    #start ul.pitchlist { font-size: 13px; line-height: 1.45; }
     @keyframes blink { 50% { opacity: 0.25; } }
 </style>
 </head>
@@ -113,26 +114,19 @@
 <div id="loading"><h2>ГЕНЕРАЦИЯ ПУСТЫНИ...</h2>
     <p class="pitch">Приходите к нам, у нас есть:</p>
     <ul class="pitchlist">
-        <li>свой Шай-Хулуд — ручной, но кусается</li>
-        <li>целая планетарная система — соседи не шумят</li>
-        <li>горячий песок и тонизирующий спайс — песок бесплатно</li>
-        <li>пещеры от Шай-Хулуда — с петлями</li>
+        <li>свой Шай-Хулуд</li>
+        <li>целая планетарная система</li>
+        <li>горячий песок и тонизирующий спайс</li>
+        <li>гигантские песчаные скаты</li>
     </ul>
-    <p>дюны · скалы · каньон · кратер</p><p id="genprog">0%</p></div>
+    <p id="genprog">0%</p></div>
 <div id="start">
-    <h1>DUNE FREESTYLE</h1>
-    <p class="pitch">Приходите к нам, у нас есть:</p>
-    <ul class="pitchlist">
-        <li>свой Шай-Хулуд — ручной, но кусается</li>
-        <li>целая планетарная система — соседи не шумят</li>
-        <li>горячий песок и тонизирующий спайс — песок бесплатно</li>
-        <li>пещеры от Шай-Хулуда — с петлями</li>
-    </ul>
-    <p>мотофристайл на песках Арракиса</p>
+    <h1 aria-label="DUNE FREESTYLE"><canvas id="title3d" width="680" height="132"></canvas></h1>
+    <p>мотофристайл в песках Арракиса</p>
     <div class="keys">
-        W / ↑ — газ &nbsp;·&nbsp; S / ↓ — тормоз &nbsp;·&nbsp; A D — руль<br>
-        F — прыжок &nbsp;·&nbsp; SHIFT — буст<br>
-        CAPS LOCK — вес назад (вилли / бэкфлип) &nbsp;·&nbsp; ПРОБЕЛ — вес вперёд (фронтфлип)<br>
+        W / ↑ — газ, S / ↓ — тормоз, A D — руль<br>
+        F — прыжок, SHIFT — буст<br>
+        CAPS LOCK — вес назад (вилли / бэкфлип), ПРОБЕЛ — вес вперёд (фронтфлип)<br>
         R — вернуться к старту
     </div>
     <div class="go">— НАЖМИ, ЧТОБЫ ЕХАТЬ —</div>
@@ -141,7 +135,6 @@
 <script src="lib/three.min.js"></script>
 <script src="js/config.js"></script>
 <script src="js/noise.js"></script>
-<script src="js/caves.js"></script>
 <script src="js/planet.js"></script>
 <script src="js/sky.js"></script>
 <script src="js/weather.js"></script>
@@ -149,6 +142,8 @@
 <script src="js/bike.js"></script>
 <script src="js/bikenn.js"></script>
 <script src="js/worm.js"></script>
+<script src="js/sandray.js"></script>
+<script src="js/sandray_world.js"></script>
 <script src="js/game.js"></script>
 <script src="js/main.js"></script>
 </body>

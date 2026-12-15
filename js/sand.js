@@ -8,7 +8,8 @@ class SandFX {
         this.terrain = terrain;
         this.ambient = opts.ambient !== false;   // spawn wind-blown dust
         this.onDie = opts.onDie || null;         // callback (x,y,z) when a grain lands
-        this.MAX = 4200;
+        const mist = !!opts.mist;
+        this.MAX = opts.max || 4200;
         this.pos = new Float32Array(this.MAX * 3);
         this.vel = new Float32Array(this.MAX * 3);
         this.size = new Float32Array(this.MAX);
@@ -21,7 +22,7 @@ class SandFX {
             uniforms: {
                 uColor: { value: new THREE.Color(opts.color !== undefined ? opts.color : 0xf6e3b8) },
                 uScale: { value: 320 },
-                uOpacity: { value: 0.55 },
+                uOpacity: { value: opts.opacity !== undefined ? opts.opacity : 0.55 },
             },
             vertexShader: `
                 attribute float aSize;
@@ -35,8 +36,8 @@ class SandFX {
                     // farther it is: 3 px up close, 1 px out at the horizon.
                     float nearF = 1.0 - smoothstep(25.0, 300.0, d);
                     float kw = 0.55 + 0.45 * clamp(aSize / 4.0, 0.0, 1.0);
-                    gl_PointSize = clamp(1.0 + 2.4 * nearF * kw, 1.0, 3.4);
-                    vFade = 1.0 - smoothstep(90.0, 340.0, d);
+                    gl_PointSize = clamp(${mist ? '2.0 + 5.5' : '1.0 + 2.4'} * nearF * kw + ${mist ? '1.6' : '0.0'}, 1.0, ${mist ? '7.0' : '3.4'});
+                    vFade = 1.0 - smoothstep(${mist ? '220.0' : '90.0'}, ${mist ? '950.0' : '340.0'}, d);
                 }`,
             fragmentShader: `
                 uniform vec3 uColor;

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Procedural Sand Ray — preview</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d141d; }
+  #scene { width: 100vw; height: 100vh; display: block; image-rendering: pixelated; }
+  #hud { position: fixed; left: 18px; top: 16px; font: 13px/1.5 monospace; color: #f2dfbc;
+         text-shadow: 2px 2px 0 #000; pointer-events: none; }
+  #hud b { color: #ffd070; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="hud"><b>PROCEDURAL SAND RAY</b><br>low-poly mesh + pixel textures generated in JS<br>no model / texture files</div>
+<script src="../lib/three.min.js"></script>
+<script src="../js/sandray.js"></script>
+<script>
+(function () {
+  const canvas = document.getElementById('scene');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+  renderer.setPixelRatio(1);
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x121c2a);
+  scene.fog = new THREE.Fog(0x121c2a, 55, 150);
+
+  const params = new URLSearchParams(location.search);
+  const bellyView = params.get('view') === 'belly';
+  const camera = new THREE.PerspectiveCamera(bellyView ? 40 : 36, window.innerWidth / window.innerHeight, 0.1, 400);
+  if (bellyView) {
+    camera.position.set(7.5, -2.6, -14.0);
+    camera.lookAt(0, 3.0, 1.5);
+  } else {
+    camera.position.set(18.5, 11.5, -17.0);
+    camera.lookAt(0, 3.0, 3.0);
+  }
+
+  // pixel sand ground
+  function sandTex() {
+    const S = 64, c = document.createElement('canvas'); c.width = c.height = S;
+    const ctx = c.getContext('2d'), img = ctx.createImageData(S, S);
+    const pal = [[0.42,0.31,0.19],[0.55,0.42,0.25],[0.68,0.54,0.33],[0.80,0.66,0.44]];
+    let seed = 12345;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    for (let y=0; y<S; y++) for (let x=0; x<S; x++) {
+      const n = rnd() * 0.65 + 0.18 * Math.sin(y*0.55 + Math.sin(x*0.2)*1.5);
+      const col = pal[Math.max(0, Math.min(3, Math.floor(n*4)))];
+      const o = (y*S+x)*4;
+      img.data[o] = col[0]*255; img.data[o+1] = col[1]*255; img.data[o+2] = col[2]*255; img.data[o+3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.magFilter = t.minFilter = THREE.NearestFilter;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(26, 26);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(320, 320),
+    new THREE.MeshLambertMaterial({ map: sandTex(), color: 0xffffff }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = 0;
+  ground.receiveShadow = true;
+  scene.add(ground);
+  if (bellyView) ground.visible = false;
+
+  // a couple of dark rocks for scale
+  const rockMat = new THREE.MeshLambertMaterial({ color: 0x4a3a2a });
+  for (const [x, z, s] of [[7, -7, 0.9], [-6, 4, 1.3], [9, 11, 0.7], [-10, -12, 0.8]]) {
+    const r = new THREE.Mesh(new THREE.IcosahedronGeometry(s, 0), rockMat);
+    r.position.set(x, s * 0.55, z);
+    r.rotation.set(x * 0.3, z * 0.2, s);
+    r.scale.y = 0.7;
+    r.castShadow = true; r.receiveShadow = true;
+    scene.add(r);
+  }
+
+  const hemi = new THREE.HemisphereLight(0xb8ccff, 0x6a4a2c, 0.85);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xffe4bd, 1.55);
+  sun.position.set(20, 30, -14);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -24; sun.shadow.camera.right = 24;
+  sun.shadow.camera.top = 24; sun.shadow.camera.bottom = -24;
+  sun.shadow.camera.near = 1; sun.shadow.camera.far = 90;
+  sun.shadow.bias = -0.0008;
+  scene.add(sun);
+  const rim = new THREE.DirectionalLight(0xff9a50, 0.6);
+  rim.position.set(-18, 9, 22);
+  scene.add(rim);
+  if (bellyView) {
+    const under = new THREE.DirectionalLight(0xd8e4ff, 1.5);
+    under.position.set(8, -10, -10);
+    scene.add(under);
+  }
+
+  // procedural ray: model is Z-up, +Y forward; rotate to three.js Y-up
+  const ray = SandRayProcedural.create({ scale: 2.5 });
+  ray.group.rotation.x = -Math.PI / 2;
+  ray.group.position.set(0, 3.0, 0);
+  scene.add(ray.group);
+  window.__rayInfo = { triangles: ray.triangles, vertices: ray.geometry.attributes.position.count };
+
+  const clock = new THREE.Clock();
+  let phase = 0.9;
+  function frame() {
+    requestAnimationFrame(frame);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    phase += dt * 0.48;                // ~13 s per slow wingbeat
+    ray.update(phase);
+    renderer.render(scene, camera);
+    window.__ready = true;
+  }
+  window.addEventListener('resize', () => {
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  });
+  frame();
+})();
+</script>
+</body>
+</html>
