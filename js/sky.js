@@ -1116,6 +1116,30 @@ class Sky {
         const elev = this.sunDir.dot(up);
         const day = THREE.MathUtils.smoothstep(elev, -0.06, 0.16);
         const pal = this._sample(this.time);
+        // High latitudes can have midnight sun / polar night: the clock
+        // keyframes alone would give a dark "night" palette under a visible
+        // sun (or daylight colours in polar night). Blend by real elevation.
+        const forceDay = THREE.MathUtils.smoothstep(day, 0.55, 0.9);
+        const forceNight = 1 - THREE.MathUtils.smoothstep(day, 0.08, 0.35);
+        if (forceDay > 0) {
+            const cSun = this._daySun || (this._daySun = new THREE.Color(0xfff2dc));
+            const cFog = this._dayFog || (this._dayFog = new THREE.Color(0x906038));
+            const cSky = this._daySky || (this._daySky = new THREE.Color(0x04060c));
+            this._c.sun.lerp(cSun, forceDay);
+            this._c.fog.lerp(cFog, forceDay);
+            this._c.sky.lerp(cSky, forceDay);
+        }
+        if (forceNight > 0) {
+            const nSun = this._nightSun || (this._nightSun = new THREE.Color(0x223044));
+            const nFog = this._nightFog || (this._nightFog = new THREE.Color(0x0a0d18));
+            const nSky = this._nightSky || (this._nightSky = new THREE.Color(0x02030a));
+            this._c.sun.lerp(nSun, forceNight);
+            this._c.fog.lerp(nFog, forceNight);
+            this._c.sky.lerp(nSky, forceNight);
+        }
+        const ambPal = (pal.amb * (1 - forceNight) + 0.10 * forceNight) * (1 - forceDay)
+            + 0.50 * forceDay;
+        const sunIPal = Math.max(pal.sunI * (1 - forceNight), 1.15 * forceDay);
         this.nightFactor = 1 - day;
         this.sunAlt = elev;
         // solar eclipse at the rider: the giant, a planet or a moon covers the
@@ -1178,9 +1202,9 @@ class Sky {
 
         this.sun.position.copy(this.sunDir).multiplyScalar(300);
         this.sun.color.copy(this._c.sun);
-        this.sun.intensity = pal.sunI * day * (0.08 + 0.92 * this.eclipse);
+        this.sun.intensity = sunIPal * day * (0.08 + 0.92 * this.eclipse);
 
-        this.hemi.intensity = pal.amb * (0.55 + 0.45 * day);
+        this.hemi.intensity = ambPal * (0.55 + 0.45 * day);
 
         // the sky bodies are lit by the same sun, but they have to stay
         // readable at night (the giant is the whole point of the night sky)

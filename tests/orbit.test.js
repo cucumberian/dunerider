@@ -244,6 +244,34 @@ ok('sun light dims in eclipse at the rider',
    clearRider !== null && sky.eclipse >= 0 && eclAtRider0 <= 0.999 && sunI0 >= 0,
    'ecl@0=' + eclAtRider0.toFixed(2) + ' sunI=' + sunI0.toFixed(3) + (clearRider ? ' clear=' + clearRider.toFixed(3) : ''));
 
+// 8b) polar day / night: a visible midnight sun must actually light the ground
+// (the clock keyframes alone used to give sunI=0 under a visible polar sun)
+const polarUp = sky.spinAxis.clone();
+let polarSummer = null, polarWinter = null;
+for (let yi = 0; yi < 36 && !(polarSummer && polarWinter); yi++) {
+    for (let oi = 0; oi < 24 && !(polarSummer && polarWinter); oi++) {
+        sky.yearPhase = yi / 36 * Math.PI * 2;
+        sky.orbitPhase = oi / 24 * Math.PI * 2;
+        sky.time = 0;                                     // midnight
+        sky.update(0, weather, polarUp);
+        if (!polarSummer && sky.sunAlt > 0.15)
+            polarSummer = { e: sky.sunAlt, sunI: sky.sun.intensity, hemi: sky.hemi.intensity,
+                            day: 1 - sky.nightFactor };
+        if (!polarWinter && sky.sunAlt < -0.5) {
+            sky.time = 12; sky.update(0, weather, polarUp); // noon, polar night
+            polarWinter = { e: sky.sunAlt, sunI: sky.sun.intensity, hemi: sky.hemi.intensity };
+        }
+    }
+}
+ok('polar midnight sun lights the ground',
+   !!polarSummer && polarSummer.sunI > 0.5 && polarSummer.hemi > 0.2 && polarSummer.day > 0.8,
+   polarSummer ? 'elev=' + polarSummer.e.toFixed(2) + ' sunI=' + polarSummer.sunI.toFixed(2) +
+                 ' hemi=' + polarSummer.hemi.toFixed(2) : 'no polar day found');
+ok('polar night stays dark at noon',
+   !!polarWinter && polarWinter.sunI === 0 && polarWinter.hemi < 0.2,
+   polarWinter ? 'elev=' + polarWinter.e.toFixed(2) + ' sunI=' + polarWinter.sunI.toFixed(2) +
+                 ' hemi=' + polarWinter.hemi.toFixed(2) : 'no polar night found');
+
 // 9) asteroid belt rocks are included as eclipse occluders too
 let beltRockN = 0;
 for (const br of sky.beltRings) beltRockN += br.rocks ? br.rocks.length : 0;
