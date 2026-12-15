@@ -16,6 +16,19 @@ class Caves {
         this.segments = [];         // SDF capsules
         this.spheres = [];          // SDF chambers
         this._out = { air: -1e9, nx: 0, ny: 1, nz: 0, cx: 0, cy: 0, cz: 0 };
+        this.scene = null;
+        // live worm-bored tunnels: the worm mines capsules along its own
+        // underground trajectory; the tunnel grows while you play.
+        this.dyn = {
+            cap: 1600, step: 4.0, sides: 8, maxRings: 1100,
+            pts: [], segs: [], entrances: [], sealed: [],
+            dives: 0, openDives: 0, sealedDives: 0,
+            prevOpen: false, closedStreak: 0, capped: false,
+            mining: false, chain: null,
+            rings: 0, triCount: 0, mesh: null, geo: null,
+            pos: null, nor: null, col: null, idx: null,
+            seed: 0x51a7,
+        };
         this._generate();
     }
 
@@ -238,20 +251,25 @@ class Caves {
 
     // Cut the entrance trenches and closed surface pits into the heightfield.
     carveHeights(planet) {
+        const drops = this._pitDrops(this.pits);
+        this._applyDrops(planet, drops, false);
+    }
+
+    _pitDrops(pits) {
         const drops = new Map();
-        const N = planet.N, R = planet.R;
+        const N = this.planet.N, R = this.planet.R;
         const cellArc = (R * Math.PI / 2) / (N - 1);
         const tmp = new THREE.Vector3();
-        for (const pit of this.pits) {
-            const f = planet._faceOf(pit.dir);
-            const [fu, fv] = planet._faceUV(pit.dir, f);
+        for (const pit of pits) {
+            const f = this.planet._faceOf(pit.dir);
+            const [fu, fv] = this.planet._faceUV(pit.dir, f);
             const cx = (fu * 0.5 + 0.5) * (N - 1), cy = (fv * 0.5 + 0.5) * (N - 1);
             const cells = Math.ceil(pit.radiusM / cellArc) + 1;
             const i0 = Math.max(0, Math.floor(cx - cells)), i1 = Math.min(N - 1, Math.ceil(cx + cells));
             const j0 = Math.max(0, Math.floor(cy - cells)), j1 = Math.min(N - 1, Math.ceil(cy + cells));
             for (let j = j0; j <= j1; j++) {
                 for (let i = i0; i <= i1; i++) {
-                    planet._cellDir(f, i, j, tmp);
+                    this.planet._cellDir(f, i, j, tmp);
                     const ang = Math.acos(THREE.MathUtils.clamp(tmp.dot(pit.dir), -1, 1)) * R;
                     const q = ang / pit.radiusM;
                     if (q >= 1) continue;
@@ -264,10 +282,29 @@ class Caves {
                 }
             }
         }
+        return drops;
+    }
+
+    _applyDrops(planet, drops, live) {
+        const N = planet.N;
         for (const [key, d] of drops) {
             const f = Math.floor(key / (N * N));
             const k = key - f * (N * N);
             planet.heights[f][k] -= d;
+        }
+        if (live && planet.chunks && planet.chunks.size) {
+            const NC = N / planet.CCELLS;
+            for (const key of drops.keys()) {
+                const f = Math.floor(key / (N * N));
+                const k = key - f * (N * N);
+                const j = Math.floor(k / N), i = k - j * N;
+                const ch = planet.chunks.get(planet._chunkKey(f,
+                    Math.min(NC - 1, Math.floor(i / planet.CCELLS)),
+                    Math.min(NC - 1, Math.floor(j / planet.CCELLS))));
+                if (ch) ch.dirty = true;
+            }
+            // keep coarse bounds roughly honest for camera/sky margins
+            planet.hMin -= 12; planet.hMax += 4;
         }
     }
 
@@ -466,6 +503,247 @@ class Caves {
             mesh.renderOrder = 1;
             scene.add(mesh);
             sys.mesh = mesh;
+        }
+        this.scene = scene;
+        this._ensureDynMesh();
+    }
+
+    // ---- live worm-bored tunnels -----------------------------------------
+    _dynRnd() {
+        const d = this.dyn;
+        d.seed = (Math.imul(d.seed, 1664525) + 1013904223) >>> 0;
+        return d.seed / 4294967296;
+    }
+
+    _ensureDynMesh() {
+        const d = this.dyn;
+        if (d.mesh) return d.mesh;
+        if (!this.scene) return null;
+        const maxV = d.maxRings * d.sides;
+        const pos = new Float32Array(maxV * 3);
+        const nor = new Float32Array(maxV * 3);
+        const col = new Float32Array(maxV * 3);
+        const idx = new Uint16Array(Math.max(0, d.maxRings - 1) * d.sides * 6 + d.sides * 6);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        g.setIndex(new THREE.BufferAttribute(idx, 1));
+        g.setDrawRange(0, 0);
+        const mat = this._mat || (this._mat = new THREE.MeshLambertMaterial({
+            vertexColors: true, side: THREE.DoubleSide, fog: false,
+        }));
+        const mesh = new THREE.Mesh(g, mat);
+        mesh.frustumCulled = false;
+        mesh.renderOrder = 1;
+        this.scene.add(mesh);
+        d.mesh = mesh; d.geo = g;
+        d.pos = pos; d.nor = nor; d.col = col; d.idx = idx;
+        return mesh;
+    }
+
+    _dynStartChain() {
+        const d = this.dyn;
+        d.chain = { last: null, r: 0, hasRing: false, lastRing: -1,
+                    prevAbove: null, side: null, up: null, lastWorm: null };
+    }
+
+    // Add one ring / SDF capsule to the growing worm tunnel. newChain=true
+    // starts a fresh tube (no capsule and no quads to the previous chain).
+    _dynAddPoint(p, r, tangentHint, newChain) {
+        const d = this.dyn;
+        if (!d.chain || newChain) this._dynStartChain();
+        const ch = d.chain;
+        if (!ch.last && !newChain && !ch.hasRing) {
+            // first point of a fresh chain
+            newChain = true;
+        }
+        if (ch.last && !newChain) {
+            const a = ch.last;
+            const dx = p.x - a.x, dy = p.y - a.y, dz = p.z - a.z;
+            const len2 = dx * dx + dy * dy + dz * dz;
+            if (len2 > 1e-6 && d.segs.length < d.cap) {
+                const seg = { ax: a.x, ay: a.y, az: a.z, dx, dy, dz, len2,
+                              ra: ch.r, rb: r, rmax: Math.max(ch.r, r) };
+                this.segments.push(seg);
+                d.segs.push(seg);
+            }
+        }
+        const mesh = this._ensureDynMesh();
+        if (mesh && d.rings < d.maxRings) {
+            const sides = d.sides, ringIdx = d.rings++;
+            const base = ringIdx * sides;
+            const radial = p.clone().normalize();
+            let T;
+            if (ch.last && ch.hasRing) T = new THREE.Vector3().subVectors(p, ch.last);
+            else if (tangentHint && tangentHint.lengthSq() > 1e-8) T = tangentHint.clone();
+            else T = new THREE.Vector3(1, 0, 0).cross(radial);
+            if (T.lengthSq() < 1e-10) T.set(0, 0, 1).cross(radial);
+            T.addScaledVector(radial, -T.dot(radial));
+            if (T.lengthSq() < 1e-10) T.set(0, 1, 0).cross(radial);
+            T.normalize();
+            let sideV, upV;
+            if (ch.hasRing && ch.side && !newChain) {
+                sideV = ch.side.clone().addScaledVector(T, -ch.side.dot(T));
+                if (sideV.lengthSq() < 1e-6) sideV = new THREE.Vector3().crossVectors(T, radial);
+                sideV.normalize();
+                upV = new THREE.Vector3().crossVectors(sideV, T).normalize();
+            } else {
+                upV = radial.clone().addScaledVector(T, -radial.dot(T)).normalize();
+                sideV = new THREE.Vector3().crossVectors(T, upV).normalize();
+            }
+            const surfR = this.planet.radiusAt(radial);
+            const rr = p.length();
+            const dep = Math.max(0, surfR - rr);
+            const depthF = Math.max(0.34, Math.min(0.78, 0.42 + 0.30 * Math.exp(-dep / 55)));
+            const nz1 = Math.sin(p.x * 0.021 + p.z * 0.017 + p.y * 0.013) * 0.5 + 0.5;
+            const band = 0.5 + 0.5 * Math.sin(rr * 0.13 + nz1 * 2.0);
+            const above = new Array(sides);
+            for (let j = 0; j < sides; j++) {
+                const a = (j / sides) * Math.PI * 2;
+                const ca = Math.cos(a), sa = Math.sin(a);
+                const rx = sideV.x * ca + upV.x * sa;
+                const ry = sideV.y * ca + upV.y * sa;
+                const rz = sideV.z * ca + upV.z * sa;
+                const vx = p.x + rx * r, vy = p.y + ry * r, vz = p.z + rz * r;
+                const o = (base + j) * 3;
+                d.pos[o] = vx; d.pos[o + 1] = vy; d.pos[o + 2] = vz;
+                d.nor[o] = -rx; d.nor[o + 1] = -ry; d.nor[o + 2] = -rz;
+                const mott = 0.86 + 0.24 * this._dynRnd();
+                d.col[o] = (0.62 * (1 - band) + 0.44 * band) * depthF * mott;
+                d.col[o + 1] = (0.48 * (1 - band) + 0.36 * band) * depthF * mott;
+                d.col[o + 2] = (0.35 * (1 - band) + 0.29 * band) * depthF * mott;
+                const vr = Math.hypot(vx, vy, vz) || 1;
+                const vd = new THREE.Vector3(vx / vr, vy / vr, vz / vr);
+                above[j] = vr > this.planet.radiusAt(vd) + 0.25;
+            }
+            if (ch.hasRing && ch.lastRing >= 0 && !newChain) {
+                const pb = ch.lastRing * sides;
+                const pa = ch.prevAbove;
+                let added = 0;
+                for (let j = 0; j < sides; j++) {
+                    const j2 = (j + 1) % sides;
+                    // skip faces sticking out into the open air above terrain
+                    if (pa[j] && pa[j2] && above[j] && above[j2]) continue;
+                    const A = pb + j, B = pb + j2, C = base + j, D = base + j2;
+                    const o = d.triCount * 3;
+                    d.idx[o] = A; d.idx[o + 1] = B; d.idx[o + 2] = C;
+                    d.idx[o + 3] = B; d.idx[o + 4] = D; d.idx[o + 5] = C;
+                    d.triCount += 2;
+                    added += 2;
+                }
+            }
+            ch.hasRing = true; ch.lastRing = ringIdx; ch.prevAbove = above;
+            ch.side = sideV; ch.up = upV;
+            if (d.geo) {
+                d.geo.attributes.position.needsUpdate = true;
+                d.geo.attributes.normal.needsUpdate = true;
+                d.geo.attributes.color.needsUpdate = true;
+                if (d.geo.index) d.geo.index.needsUpdate = true;
+                d.geo.setDrawRange(0, d.triCount * 3);
+            }
+        }
+        ch.last = p.clone(); ch.r = r;
+    }
+
+    // Open a sloped surface trench down to the worm's tunnel (only some dives
+    // get one; the rest stay sealed under the sand).
+    _buildWormEntrance(worm, rT, Pworm, dir0, dEnd) {
+        const pl = this.planet, R = this.R;
+        const up = dir0.clone().normalize();
+        let tHead = (worm.heading || new THREE.Vector3(1, 0, 0)).clone();
+        tHead.addScaledVector(up, -tHead.dot(up));
+        if (tHead.lengthSq() < 1e-6) tHead = new THREE.Vector3(1, 0, 0).cross(up);
+        if (tHead.lengthSq() < 1e-6) tHead = new THREE.Vector3(0, 0, 1).cross(up);
+        tHead.normalize();
+        const e1 = tHead.clone().multiplyScalar(-1);      // approach from behind
+        const e2 = new THREE.Vector3().crossVectors(up, e1).normalize();
+        const slope = 0.32;
+        const startDepth = -rT;
+        const L = (dEnd - startDepth) / slope;
+        const step = 4;
+        const n = Math.max(2, Math.round(L / step));
+        const ramp = [], pits = [];
+        let mouth = null;
+        for (let i = 0; i <= n; i++) {
+            const f = i / n;
+            const depth = startDepth + (dEnd - startDepth) * f;
+            const u = -L * (1 - f);
+            const d = up.clone().addScaledVector(e1, u / R)
+                .addScaledVector(e2, 0).normalize();
+            const surf = pl.radiusAt(d);
+            const P = d.clone().multiplyScalar(surf - depth);
+            ramp.push({ P, d, depth, f });
+            const drop = depth + rT;
+            if (drop > 0.25) {
+                pits.push({ dir: d.clone(), radiusM: rT * 1.55, depth: drop, open: true, dyn: true });
+            }
+            if (!mouth && depth >= rT) mouth = P.clone();
+        }
+        // carve the trench first so the tube mesh can clip against the new ground
+        if (pits.length) this._applyDrops(pl, this._pitDrops(pits), true);
+        for (let i = 0; i < ramp.length; i++) {
+            const a = ramp[Math.max(0, i - 1)].P, b = ramp[Math.min(ramp.length - 1, i + 1)].P;
+            const tan = b.clone().sub(a);
+            this._dynAddPoint(ramp[i].P, rT, tan, i === 0);
+        }
+        // connect the ramp end to the worm's actual tunnel centre
+        if (ramp.length && ramp[ramp.length - 1].P.distanceTo(Pworm) > 0.5) {
+            const tan = Pworm.clone().sub(ramp[ramp.length - 1].P);
+            this._dynAddPoint(Pworm, rT, tan, false);
+        }
+        this.dyn.chain.lastWorm = Pworm.clone();
+        this.dyn.entrances.push({
+            dir: up.clone(), mouth: mouth || ramp[0].P.clone(), r: rT,
+            mouthAt: mouth ? mouth.clone() : null, dive: this.dyn.dives,
+        });
+    }
+
+    // Called every frame by the worm: mines the tunnel while the worm is
+    // deep enough, starts a new dive when it goes under, and decides whether
+    // this dive gets a real surface passage or stays sealed.
+    wormDig(worm) {
+        const d = this.dyn;
+        if (!worm || d.capped) return;
+        const rT = Math.max(8, Math.min(16, worm.radius * 0.28));
+        const tr = worm.trail && worm.trail[0];
+        if (!tr || tr.cRad === undefined) return;
+        const cd = worm.depth - 0.42 * worm.radius;   // head axis below smoothed sand
+        const startD = rT + 5;
+        if (cd <= startD) {
+            d.mining = false;
+            d.chain = null;
+            return;
+        }
+        const P = worm.dir.clone().multiplyScalar(tr.cRad);
+        if (!d.mining) {
+            if (d.segs.length + 2 >= d.cap) { d.capped = true; return; }
+            d.mining = true;
+            d.dives++;
+            let open = false;
+            if (d.dives === 1) open = true;
+            else if (d.closedStreak >= 2) open = true;
+            else if (!d.prevOpen && this._dynRnd() < 0.55) open = true;
+            d.prevOpen = open;
+            if (open) {
+                d.openDives++; d.closedStreak = 0;
+                this._buildWormEntrance(worm, rT, P, worm.dir.clone().normalize(), cd);
+            } else {
+                d.sealedDives++; d.closedStreak++;
+                this._dynStartChain();
+                this._dynAddPoint(P, rT, worm.heading ? worm.heading.clone() : null, true);
+                d.chain.lastWorm = P.clone();
+                d.sealed.push({ dir: worm.dir.clone(), center: P.clone(), r: rT, dive: d.dives });
+            }
+            return;
+        }
+        if (d.chain && d.chain.lastWorm) {
+            const dist = P.distanceTo(d.chain.lastWorm);
+            if (dist >= d.step) {
+                if (d.segs.length + 1 >= d.cap) { d.capped = true; return; }
+                this._dynAddPoint(P, rT, worm.heading ? worm.heading.clone() : null, false);
+                d.chain.lastWorm = P.clone();
+            }
         }
     }
 }

@@ -34,10 +34,12 @@ class Worm {
         this.heading = (t1.lengthSq() < 1e-4 ? new THREE.Vector3(0, 0, 1) : t1).normalize();
         this.side = new THREE.Vector3();
 
-        // body: many segments following the trail (head = trail[0])
-        this.segCount = 24;
-        this.spacing = 16;        // metres between trail points
-        this.radius = 30;         // head radius, m (~60 m thick, ~380 m long)
+        // body: many segments following the trail (head = trail[0]).
+        // Shai-Hulud is HUGE: ~104 m across the mouth and ~700 m long, so a
+        // spice harvester disappears down the throat in one gulp.
+        this.segCount = 28;
+        this.spacing = 24;        // metres between trail points
+        this.radius = 52;         // head radius, m (~104 m thick, ~720 m long)
         this.depth = this.radius * 1.9;   // metres below the sand (0 = on it)
         this.depthT = this.radius * 1.9;
         this.mode = 'deep';       // 'deep' | 'shallow' | 'surface'
@@ -45,7 +47,7 @@ class Worm {
         this.speed = 15;
         this.waypoint = null;
         this.legTimer = 0;
-        this.maxTurn = 0.14;      // rad/s: a 380 m worm makes wide arcs, no U-turns
+        this.maxTurn = 0.085;     // rad/s: a 700 m worm makes very wide arcs, no U-turns
         this.eruptTimer = 45;
         this.eruptT = -1;
         this.eruptLift = 0;         // metres the head is raised during a blow
@@ -310,7 +312,7 @@ class Worm {
             }
         }
         const turn = this.heading.clone().applyAxisAngle(this.dir, az).normalize();
-        const dist = 220 + Math.random() * 420;
+        const dist = 360 + Math.random() * 420;
         const axis = new THREE.Vector3().crossVectors(this.dir, turn).normalize();
         this.waypoint = this.dir.clone().applyAxisAngle(axis, dist / R).normalize();
         const r = Math.random();
@@ -406,10 +408,11 @@ class Worm {
         // real furrow with banks (a shallow groove + low ridges), and near the
         // surface it deepens into a proper open trench. The colour band is
         // only a helper — the relief itself has to read on the terrain mesh.
-        const ridgeA = 1.2 - 0.8 * sb;       // small travelling hump over the body
-        const furrowD = 7.0 + 4.0 * sb;      // buried ~5-6 m, open up to ~9 m
-        const bermA = 3.8 + 3.2 * sb;        // buried ~3.5 m banks, open ~5-6 m
-        const wakeA = 2.8 - 0.8 * sb;        // sand settling back behind it
+        const sz = Math.sqrt(Rw / 30);     // relief scales with the bigger body
+        const ridgeA = (1.2 - 0.8 * sb) * sz;   // small travelling hump over the body
+        const furrowD = (7.0 + 4.0 * sb) * sz;  // buried ~6-8 m, open up to ~12 m
+        const bermA = (3.8 + 3.2 * sb) * sz;    // buried ~4-5 m banks, open ~7-9 m
+        const wakeA = (2.8 - 0.8 * sb) * sz;    // sand settling back behind it
         // while it dives or breaks the surface the worm shoves sand aside:
         // extra banks along the whole transition and a collapsing centre
         const rising = this.depth < depthPrev;
@@ -435,8 +438,8 @@ class Worm {
             else if (q < 1.75) dh += bermA * Math.exp(-Math.pow((q - 1.02) / 0.36, 2));
             if (transK > 0.02) {
                 const qr = ang / Rw;
-                dh += transK * 4.2 * Math.exp(-Math.pow((qr - 1.08) / 0.42, 2));
-                if (!rising) dh -= transK * 3.0 * Math.exp(-(qr * qr) / 0.5);
+                dh += transK * 4.2 * sz * Math.exp(-Math.pow((qr - 1.08) / 0.42, 2));
+                if (!rising) dh -= transK * 3.0 * sz * Math.exp(-(qr * qr) / 0.5);
             }
             return dh * fade * k;
         });
@@ -461,15 +464,15 @@ class Worm {
                 if (qr > 2.3) return 0;
                 if (emerging) {
                     // sand shoved outward: raised ring + a shallow centre
-                    return 8.0 * Math.exp(-Math.pow((qr - 1.05) / 0.40, 2))
-                         - 2.5 * Math.exp(-(qr * qr) / 0.35);
+                    return 8.0 * sz * Math.exp(-Math.pow((qr - 1.05) / 0.40, 2))
+                         - 2.5 * sz * Math.exp(-(qr * qr) / 0.35);
                 }
                 // burrowing: collapsing pit surrounded by a pushed-up rim
-                return -7.0 * Math.exp(-(qr * qr) / 0.42)
-                     + 5.0 * Math.exp(-Math.pow((qr - 1.08) / 0.42, 2));
+                return -7.0 * sz * Math.exp(-(qr * qr) / 0.42)
+                     + 5.0 * sz * Math.exp(-Math.pow((qr - 1.08) / 0.42, 2));
             });
             this.terrain.addTrail(this.dir, 1.9 * Rw, 1.0);
-            this._sandSpray(sandFX, this.dir, emerging ? 180 : 150,
+            this._sandSpray(sandFX, this.dir, emerging ? 240 : 200,
                 emerging ? 15 : 11, wind);
         }
         // sand trickling/spraying off the body during the whole transition
@@ -483,6 +486,8 @@ class Worm {
         }
 
         this._placeBody();
+        // live worm-bored caves: the planet is mined as the worm advances
+        if (this.terrain.caves) this.terrain.caves.wormDig(this);
     }
 
     // rebuild the tube from the trail: ring k sits at trail[k] lifted by its
@@ -703,12 +708,13 @@ class Worm {
             }
         }
         // mound growth (first 3.2 s)
+        const esz = Math.sqrt(this.radius / 30);
         if (T < 3.2) {
             const k = dt / 3.2;
             this.terrain.deformSand(d, Rm * 1.3, (ox, oy, oz, ang) => {
                 const q = ang / Rm;
                 if (q > 1.2) return 0;
-                return 17 * Math.exp(-q * q * 1.6) * k;
+                return 17 * esz * Math.exp(-q * q * 1.6) * k;
             });
         }
         // crater on top (3..5 s)
@@ -717,7 +723,7 @@ class Worm {
             this.terrain.deformSand(d, Rm * 0.55, (ox, oy, oz, ang) => {
                 const q = ang / (Rm * 0.45);
                 if (q > 1) return 0;
-                return -9 * (1 - q * q) * k;
+                return -9 * esz * (1 - q * q) * k;
             });
         }
         // sand thrown off the hole while it rises (first 1.6 s) and dives

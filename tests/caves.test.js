@@ -160,5 +160,74 @@ ok('too slow -> bike does not loop (falls off the wall)', slow.deg < 60 && !slow
        'alt=' + alt.toFixed(2) + ' inCave=' + bike.inCave);
 }
 
+// ---- live worm-bored caves (created while the worm digs) -----------------
+{
+    const sc2 = { add: () => {}, remove: () => {} };
+    const pl2 = new Planet(sc2, 7, { N: 128 });
+    pl2.generateSync();
+    const cv2 = pl2.caves;
+    // deterministic fake worm following a great circle, diving and surfacing
+    const w = {
+        radius: 52,
+        dir: pl2.spawnDir.clone().addScaledVector(new THREE.Vector3(1, 0, 0), 0.2).normalize(),
+        heading: null, depth: 0, trail: [{ cRad: 0, sGy: 0 }],
+    };
+    w.heading = new THREE.Vector3(1, 0, 0).cross(w.dir).normalize();
+    const segA = 4 / pl2.R;
+    const stepDepth = (depth, n) => {
+        for (let k = 0; k < n; k++) {
+            const axis = new THREE.Vector3().crossVectors(w.dir, w.heading).normalize();
+            w.dir.applyAxisAngle(axis, segA).normalize();
+            w.heading.applyAxisAngle(axis, segA).normalize();
+            w.depth += (depth - w.depth) * 0.1;
+            const sGy = pl2.baseRadiusAt(w.dir);
+            w.trail[0].sGy = sGy;
+            w.trail[0].cRad = sGy + 0.42 * w.radius - w.depth;
+            cv2.wormDig(w);
+        }
+    };
+    // start near the surface, dive deep, resurface, dive again...
+    for (const dep of [10, 95, 115, 105, 90, 45, 12, 95, 120, 95, 25, 100, 110, 30, 95, 110]) {
+        stepDepth(dep, 36);
+    }
+    const d = cv2.dyn;
+    ok('worm mines live cave tunnels as it digs',
+       d.segs.length > 80 && d.rings > 80 && d.mesh &&
+       d.geo.drawRange.count > 300, 'segs=' + d.segs.length + ' rings=' + d.rings +
+       ' draw=' + (d.geo ? d.geo.drawRange.count : 0));
+    ok('not every worm dive opens a surface passage',
+       d.dives >= 3 && d.openDives >= 1 && d.sealedDives >= 1 &&
+       d.openDives < d.dives,
+       'dives=' + d.dives + ' open=' + d.openDives + ' sealed=' + d.sealedDives);
+    const qq = {};
+    let dynAir = false;
+    for (const sg of d.segs) {
+        const mid = new THREE.Vector3(sg.ax + sg.dx * 0.5, sg.ay + sg.dy * 0.5, sg.az + sg.dz * 0.5);
+        cv2.query(mid, qq);
+        if (qq.air > 3) { dynAir = true; break; }
+    }
+    ok('live tunnel has open SDF air inside', dynAir);
+    const ent = d.entrances[0];
+    if (ent) {
+        cv2.query(ent.mouth, qq);
+        const lowered = pl2.radiusAt(ent.dir) < pl2.R + pl2.hMax; // heights changed
+        ok('open worm dive connects to the surface', qq.air > 0.5 && lowered,
+           'air=' + qq.air.toFixed(2));
+    } else {
+        ok('open worm dive connects to the surface', false, 'no open entrance');
+    }
+    const sv = d.sealed[0];
+    if (sv) {
+        const roof = sv.dir.clone().multiplyScalar(pl2.radiusAt(sv.dir) - 2);
+        cv2.query(roof, qq);
+        cv2.query(sv.center, {});
+        const centreAir = cv2.query(sv.center, {}).air;
+        ok('sealed worm dive has solid roof (no passage)', qq.air < -1 && centreAir > 3,
+           'roofAir=' + qq.air.toFixed(2) + ' centreAir=' + centreAir.toFixed(2));
+    } else {
+        ok('sealed worm dive has solid roof (no passage)', false, 'no sealed dive');
+    }
+}
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);
