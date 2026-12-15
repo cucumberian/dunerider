@@ -1508,7 +1508,6 @@ class Bike {
         const terrain = this.terrain;
         const spd = this.vel.length();
         if (spd < 0.2) return;
-        this.group.updateMatrixWorld(true);
         const nS = this._sn;
         const pt = this._tv || (this._tv = new THREE.Vector3());
         const dir = this._tv2 || (this._tv2 = new THREE.Vector3());
@@ -1518,8 +1517,10 @@ class Bike {
             const rad = i === 1 ? CFG.WHEEL_R * 1.06 : CFG.WHEEL_R;
             // wheelF/wheelR spin about X; the patch is directly under the axle
             // at the bottom of the tyre, in chassis (group) local coordinates
-            pt.set(0, w.position.y - rad, w.position.z);
-            this.group.localToWorld(pt);
+            // transform by the bike group's own pose (scene root is identity):
+            // avoids updating the whole ~100-mesh hierarchy every frame
+            pt.set(0, w.position.y - rad, w.position.z)
+                .applyQuaternion(this.group.quaternion).add(this.group.position);
             dir.copy(pt).normalize();
             const gy = terrain.radiusAt(dir);
             pt.copy(dir).multiplyScalar(gy + 0.04);

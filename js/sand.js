@@ -55,6 +55,12 @@ class SandFX {
         scene.add(this.points);
         this.cursor = 0;
         this.dustTimer = 0;
+        this._spawned = false;
+        this._wasAlive = false;
+        this._active = [];
+        this._d = new THREE.Vector3();
+        this._a1 = new THREE.Vector3();
+        this._a2 = new THREE.Vector3();
         this._e1 = new THREE.Vector3(); this._e2 = new THREE.Vector3();
         this._dir = new THREE.Vector3();
     }
@@ -67,10 +73,12 @@ class SandFX {
 
     spawn(x, y, z, vx, vy, vz, life, size) {
         const i = this.cursor; this.cursor = (this.cursor + 1) % this.MAX;
+        if (this.life[i] <= 0) this._active.push(i);
         this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
         this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
         this.life[i] = life;
         this.size[i] = size;
+        this._spawned = true;
     }
 
     // Sand kicked up by a wheel, built in the contact-patch frame:
@@ -148,9 +156,15 @@ class SandFX {
             for (let k = 0; k < n; k++) {
                 const az = Math.random() * Math.PI * 2;
                 const dist = Math.sqrt(Math.random()) * angMax;
-                const t = e1.clone().multiplyScalar(Math.cos(az)).addScaledVector(e2, Math.sin(az));
-                const d = rad.clone().multiplyScalar(Math.cos(dist)).addScaledVector(t, Math.sin(dist)).normalize();
-                const gy = this.terrain.radiusAtXYZ(d.x, d.y, d.z);
+                const cAz = Math.cos(az), sAz = Math.sin(az);
+                const cD = Math.cos(dist), sD = Math.sin(dist);
+                // scalar tangent basis, no per-particle allocations
+                const tx = e1.x * cAz + e2.x * sAz;
+                const ty = e1.y * cAz + e2.y * sAz;
+                const tz = e1.z * cAz + e2.z * sAz;
+                const d = this._a1.set(rad.x * cD + tx * sD,
+                    rad.y * cD + ty * sD, rad.z * cD + tz * sD).normalize();
+                const gy = this.terrain.radiusAt(d);
                 const lift = gy + 0.3 + Math.pow(Math.random(), 2) * (7 + storm * 26);
                 const sz = 1.1 + Math.random() * 4.2;
                 const sp = 0.55 + Math.random() * 0.7;
@@ -163,8 +177,16 @@ class SandFX {
     }
 
     _integrate(dt, wind, storm) {
+        // Skip the whole 4200-slot loop + GPU uploads for empty systems: the
+        // game runs several SandFX instances and most are idle most frames.
+        const list = this._active;
+        if (!this._spawned && list.length === 0) return;
         const p = this.pos, v = this.vel, L = this.life, S = this.size;
-        for (let i = 0; i < this.MAX; i++) {
+        const d = this._d;
+        const wx = wind.x, wy = wind.y, wz = wind.z;
+        let w = 0;
+        for (let k = 0; k < list.length; k++) {
+            const i = list[k];
             if (L[i] <= 0) continue;
             L[i] -= dt;
             if (L[i] <= 0) {
@@ -172,24 +194,35 @@ class SandFX {
                 p[i * 3 + 1] = -9999; S[i] = 0; continue;
             }
             const i3 = i * 3;
-            const il = 1 / (Math.hypot(p[i3], p[i3 + 1], p[i3 + 2]) || 1);
-            const ux = p[i3] * il, uy = p[i3 + 1] * il, uz = p[i3 + 2] * il;
+            const x = p[i3], y = p[i3 + 1], z = p[i3 + 2];
+            const len = Math.sqrt(x * x + y * y + z * z) || 1;
+            const il = 1 / len;
+            const ux = x * il, uy = y * il, uz = z * il;
             v[i3] -= ux * 3.0 * dt;
             v[i3 + 1] -= uy * 3.0 * dt;
             v[i3 + 2] -= uz * 3.0 * dt;
-            const alt = 1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]);
-            const near = Math.max(0, 1 - alt / 6);
-            const wd = wind.x * ux + wind.y * uy + wind.z * uz;
-            const k = (2.5 + 6.0 * storm) * near * dt;
-            v[i3] += (wind.x - ux * wd) * k;
-            v[i3 + 1] += (wind.y - uy * wd) * k;
-            v[i3 + 2] += (wind.z - uz * wd) * k;
-            p[i3] += v[i3] * dt; p[i3 + 1] += v[i3 + 1] * dt; p[i3 + 2] += v[i3 + 2] * dt;
-            if (1 / il - this.terrain.radiusAtXYZ(p[i3], p[i3 + 1], p[i3 + 2]) < -0.6) {
-                if (this.onDie) this.onDie(p[i3], p[i3 + 1], p[i3 + 2]);
-                L[i] = 0; p[i3 + 1] = -9999; S[i] = 0;
+            const alt = len - this.terrain.radiusAt(d.set(ux, uy, uz));
+            const near = alt < 6 ? 1 - alt / 6 : 0;
+            const wd = wx * ux + wy * uy + wz * uz;
+            const fk = (2.5 + 6.0 * storm) * near * dt;
+            v[i3] += (wx - ux * wd) * fk;
+            v[i3 + 1] += (wy - uy * wd) * fk;
+            v[i3 + 2] += (wz - uz * wd) * fk;
+            const nx = x + v[i3] * dt, ny = y + v[i3 + 1] * dt, nz = z + v[i3 + 2] * dt;
+            p[i3] = nx; p[i3 + 1] = ny; p[i3 + 2] = nz;
+            if (nx * nx + ny * ny + nz * nz < 1) {
+                L[i] = 0; p[i3 + 1] = -9999; S[i] = 0; continue;
             }
+            const dl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+            if (dl - this.terrain.radiusAt(d.set(nx / dl, ny / dl, nz / dl)) < -0.6) {
+                if (this.onDie) this.onDie(nx, ny, nz);
+                L[i] = 0; p[i3 + 1] = -9999; S[i] = 0; continue;
+            }
+            list[w++] = i;
         }
+        list.length = w;
+        this._wasAlive = w > 0;
+        this._spawned = false;
         this.points.geometry.attributes.position.needsUpdate = true;
         this.points.geometry.attributes.aSize.needsUpdate = true;
     }

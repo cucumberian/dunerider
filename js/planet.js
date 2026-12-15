@@ -224,6 +224,45 @@ class Planet {
         this.addSpice(this._cs || (this._cs = new THREE.Vector3()), d.normalize(), radiusM, amount);
     }
 
+    // Add a little sand where grains land (ray sand, etc.) into the deformable
+    // delta field. Marks the touched chunks dirty so the terrain mesh follows.
+    addSandXYZ(x, y, z, amount, radiusM) {
+        const d = this._tv.set(x, y, z);
+        if (d.lengthSq() < 1e-6) return;
+        d.normalize();
+        const f = this._faceOf(d);
+        const [fu, fv] = this._faceUV(d, f);
+        const N = this.N, D = this.delta[f];
+        const cellArc = (this.R * Math.PI / 2) / (N - 1);
+        const cx = (fu * 0.5 + 0.5) * (N - 1), cy = (fv * 0.5 + 0.5) * (N - 1);
+        const cells = Math.max(1, Math.ceil(radiusM / cellArc) + 1);
+        const i0 = Math.max(0, Math.floor(cx - cells)), i1 = Math.min(N - 1, Math.ceil(cx + cells));
+        const j0 = Math.max(0, Math.floor(cy - cells)), j1 = Math.min(N - 1, Math.ceil(cy + cells));
+        let touched = false;
+        for (let j = j0; j <= j1; j++) {
+            for (let i = i0; i <= i1; i++) {
+                const dc = this._cellDir(f, i, j, this._tc);
+                const ang = Math.acos(THREE.MathUtils.clamp(dc.dot(d), -1, 1)) * this.R;
+                if (ang >= radiusM) continue;
+                const q = 1 - ang / radiusM;
+                const k = j * N + i;
+                D[k] = THREE.MathUtils.clamp(D[k] + amount * q * q, -4, 4);
+                touched = true;
+            }
+        }
+        if (touched) {
+            const NC = N / this.CCELLS;
+            const ca = Math.max(0, Math.floor(i0 / this.CCELLS)), cb = Math.min(NC - 1, Math.floor(i1 / this.CCELLS));
+            const da = Math.max(0, Math.floor(j0 / this.CCELLS)), db = Math.min(NC - 1, Math.floor(j1 / this.CCELLS));
+            for (let cj = da; cj <= db; cj++) {
+                for (let ci = ca; ci <= cb; ci++) {
+                    const ch = this.chunks.get(this._chunkKey(f, ci, cj));
+                    if (ch) ch.dirty = true;
+                }
+            }
+        }
+    }
+
     // ---- worm trail: permanent "churned sand" band ----------------------
     // The height deformation alone can vanish against big dunes and at
     // distance LOD, so the worm also darkens the sand it ploughs through.
@@ -1117,22 +1156,35 @@ class Planet {
         // so terrain stays while airborne
         const bd = this._bd.copy(pos).normalize();
         const NC = this.N / this.CCELLS;
-        const reach = 7;    // chunks each direction (~900 m of arc)
-        for (let f = 0; f < 6; f++) {
-            if (Math.abs(bd.dot(this.faces[f].a)) < 0.1) continue;
-            const uvf = this._faceUV(bd, f);
-            const ccx = Math.floor((uvf[0] * 0.5 + 0.5) * NC), ccy = Math.floor((uvf[1] * 0.5 + 0.5) * NC);
-            for (let cj = Math.max(0, ccy - reach); cj <= Math.min(NC - 1, ccy + reach); cj++) {
-                for (let ci = Math.max(0, ccx - reach); ci <= Math.min(NC - 1, ccx + reach); ci++) {
-                    this._ensureChunk(f, ci, cj, bd);
+        // The streaming set only changes when the rider crosses into another
+        // chunk cell. Re-scanning ~286 chunks every frame cost ~0.25 ms even
+        // when nothing changed, so skip it while the cell key is the same.
+        const bf = this._faceOf(bd);
+        const [bufU, bufV] = this._faceUV(bd, bf);
+        const bci = Math.min(NC - 1, Math.max(0, Math.floor((bufU * 0.5 + 0.5) * NC)));
+        const bcj = Math.min(NC - 1, Math.max(0, Math.floor((bufV * 0.5 + 0.5) * NC)));
+        const streamKey = bf + ':' + bci + ':' + bcj;
+        this._streamAge = (this._streamAge || 0) + dt;
+        if (streamKey !== this._streamKey || this._streamAge > 0.5) {
+            this._streamKey = streamKey;
+            this._streamAge = 0;
+            const reach = 7;    // chunks each direction (~900 m of arc)
+            for (let f = 0; f < 6; f++) {
+                if (Math.abs(bd.dot(this.faces[f].a)) < 0.1) continue;
+                const uvf = this._faceUV(bd, f);
+                const ccx = Math.floor((uvf[0] * 0.5 + 0.5) * NC), ccy = Math.floor((uvf[1] * 0.5 + 0.5) * NC);
+                for (let cj = Math.max(0, ccy - reach); cj <= Math.min(NC - 1, ccy + reach); cj++) {
+                    for (let ci = Math.max(0, ccx - reach); ci <= Math.min(NC - 1, ccx + reach); ci++) {
+                        this._ensureChunk(f, ci, cj, bd);
+                    }
                 }
             }
-        }
-        for (const [key, chunk] of this.chunks) {
-            const arc = Math.acos(THREE.MathUtils.clamp(bd.dot(chunk.centerDir), -1, 1)) * this.R;
-            if (arc > 900) {
-                if (chunk.mesh) { this.scene.remove(chunk.mesh); chunk.mesh.geometry.dispose(); }
-                this.chunks.delete(key);
+            for (const [key, chunk] of this.chunks) {
+                const arc = Math.acos(THREE.MathUtils.clamp(bd.dot(chunk.centerDir), -1, 1)) * this.R;
+                if (arc > 900) {
+                    if (chunk.mesh) { this.scene.remove(chunk.mesh); chunk.mesh.geometry.dispose(); }
+                    this.chunks.delete(key);
+                }
             }
         }
         for (let made = 0; made < 2 && this.buildQueue.length; made++) {
@@ -1142,9 +1194,14 @@ class Planet {
             this._fillChunkMesh(job.chunk.mesh);
             this.scene.add(job.chunk.mesh);
         }
+        // Refresh dirty chunks with a small time budget instead of always
+        // refilling 4 chunks per frame (four full 48x48 meshes could spike
+        // the frame when the bike/worm deform the sand continuously).
         let refreshed = 0;
+        const tStart = performance.now();
         for (const chunk of this.chunks.values()) {
-            if (!chunk.dirty || !chunk.mesh || refreshed >= 4) continue;
+            if (!chunk.dirty || !chunk.mesh || refreshed >= 3) continue;
+            if (refreshed > 0 && performance.now() - tStart > 1.8) break;
             chunk.age += dt;
             if (chunk.age < 0.06) continue;
             chunk.age = 0;
