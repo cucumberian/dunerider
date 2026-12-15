@@ -40,6 +40,8 @@ class Planet {
         this._gu = new THREE.Vector3(); this._gv = new THREE.Vector3();
         this.buildQueue = [];
         this.maintAge = 0;
+        this.hMin = 0; this.hMax = 0;
+        this._snapRes = new THREE.Vector2(640, 360);
         const normMid = (x, y, z) => {
             const l = Math.hypot(x, y, z) || 1;
             return [x / l, y / l, z / l];
@@ -603,6 +605,17 @@ class Planet {
         };
         for (let i = 0; i < 420; i++) addRock(i, true);
         for (let i = 1000; i < 2100; i++) addRock(i, false);
+        // global relief range for chunk bounding spheres
+        let hMin = Infinity, hMax = -Infinity;
+        for (const H of this.heights) {
+            for (let k = 0; k < H.length; k++) {
+                const h = H[k];
+                if (h < hMin) hMin = h;
+                if (h > hMax) hMax = h;
+            }
+        }
+        this.hMin = isFinite(hMin) ? hMin : 0;
+        this.hMax = isFinite(hMax) ? hMax : 0;
         this._buildRocks();
     }
 
@@ -743,8 +756,19 @@ class Planet {
             sh.vertexShader = sh.vertexShader.replace('void main() {',
                 'uniform vec2 uSnapRes;\n varying vec3 vWPos;\n void main() {'
             ).replace('#include <project_vertex>',
-                '#include <project_vertex>\n                 vec2 snap = ' + CFG.SNAP +
-                ' * uSnapRes;\n                 gl_Position.xy = floor(gl_Position.xy / snap) * snap;'
+                `#include <project_vertex>
+                 {
+                     // PS1 vertex snapping must happen in SCREEN pixels: snap
+                     // NDC after the perspective divide, not clip xy (which is
+                     // scaled by w and collapsed grazing triangles after a
+                     // window resize, leaving holes in the terrain).
+                     if (abs(gl_Position.w) > 1e-5) {
+                         vec2 grid = 0.5 * uSnapRes / ` + Math.max(0.001, CFG.SNAP).toFixed(6) + `;
+                         vec2 ndc = gl_Position.xy / gl_Position.w;
+                         ndc = floor(ndc * grid + 0.5) / grid;
+                         gl_Position.xy = ndc * gl_Position.w;
+                     }
+                 }`
             ).replace('#include <worldpos_vertex>',
                 '#include <worldpos_vertex>\n                 vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
             );
@@ -789,14 +813,15 @@ class Planet {
                      }
                  }`
             );
-            sh.uniforms.uSnapRes = { value: new THREE.Vector2(320, 240) };
+            sh.uniforms.uSnapRes = { value: this._snapRes };
             mat.userData.shader = sh;
         };
     }
 
     setSnapRes(w, h) {
-        for (const m of [this.material, this.rockMaterial])
-            if (m.userData.shader) m.userData.shader.uniforms.uSnapRes.value.set(w, h);
+        // shared Vector2: uniforms compiled later read it too, and earlier
+        // shader instances already point at the same object
+        this._snapRes.set(w, h);
     }
 
     // tiers: [columns per chunk side, radial voxel size]
@@ -819,11 +844,14 @@ class Planet {
         g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vc * 2), 2));
         g.userData = { chunkKey: chunk.key, tier, cols, vs, maxQ };
         const cd = chunk.centerDir;
-        // sphere must cover the CHUNK's own extent (~128 m), not its distance
-        // from the face center — otherwise near-face chunks get culled
+        // sphere must cover the CHUNK's own extent AND its relief: peaks on
+        // the mountain rise well above R+40, and a too-low sphere let the
+        // frustum cull a whole chunk while its summit was still on screen
         const chunkArc = (this.CCELLS / this.N) * (Math.PI / 2) * this.R;
-        g.boundingSphere = new THREE.Sphere(cd.clone().multiplyScalar(this.R + 40),
-            chunkArc * 0.9 + 60);
+        const hMid = (this.hMin + this.hMax) * 0.5;
+        const halfDiag = chunkArc * 0.72;
+        const radius = Math.hypot(halfDiag, (this.hMax - this.hMin) * 0.5) + 80;
+        g.boundingSphere = new THREE.Sphere(cd.clone().multiplyScalar(this.R + hMid), radius);
         return new THREE.Mesh(g, this.material);
     }
 

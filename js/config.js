@@ -21,7 +21,7 @@ const CFG = {
     ENGINE_ACC: 20.0,
     BOOST_ACC: 24.0,     // extra acceleration while Shift (boost) is held
     BOOST_SPEED: 104,    // boost speed cap, m/s (~375 km/h)
-    BOOST_DRAIN: 0.34,   // boost fuel burned per second (~3 s of full boost)
+    BOOST_DRAIN: 0.68,   // boost fuel burned per second (~1.5 s of full boost)
     BOOST_RECHARGE: 0.11,// fuel regained per second while coasting (~9 s)
     BOOST_MIN: 0.12,     // need at least this much fuel to (re)start a boost
     BRAKE_ACC: 18.0,
@@ -45,5 +45,5 @@ const CFG = {
 
     // PS1 look
     RENDER_SCALE: 0.34,  // internal render resolution scale
-    SNAP: 1.0 / 640.0,   // vertex snapping in screen space
+    SNAP: 1.0,           // vertex snapping step in render-target pixels (PS1 look)
 };
