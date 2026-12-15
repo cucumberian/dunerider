@@ -484,7 +484,11 @@ class Sky {
             const br = (colHex >> 16) & 255, bg = (colHex >> 8) & 255, bb = colHex & 255;
             for (let y = 0; y < 64; y++) {
                 for (let x = 0; x < 128; x++) {
-                    const n = nz.n2(x * 0.06, y * 0.06) * 0.35 + nz.n2(x * 0.17, y * 0.17) * 0.2;
+                    // cylindrical 3D-noise lookup: seamless in longitude (no meridian seam)
+                    const a = x / 128 * Math.PI * 2;
+                    const ca = Math.cos(a), sa = Math.sin(a);
+                    const n = nz.n3(ca * 1.21, sa * 1.21, y * 0.06) * 0.35
+                            + nz.n3(ca * 3.44, sa * 3.44, y * 0.17 + 5.3) * 0.2;
                     const k = 0.72 + n;
                     const o = (y * 128 + x) * 4;
                     img.data[o] = Math.min(255, br * k);
@@ -494,11 +498,8 @@ class Sky {
                 }
             }
             ctx.putImageData(img, 0, 0);
-            // craters
-            for (let k = 0; k < 26; k++) {
-                const cx = 8 + Math.random() * 112;
-                const cy = 6 + Math.random() * 52;
-                const rr = 1.2 + Math.pow(Math.random(), 2) * 6;
+            // craters (drawn wrapped across the 0/128 longitude seam)
+            const drawCrater = (cx, cy, rr) => {
                 // bowl
                 ctx.fillStyle = 'rgba(0,0,0,0.28)';
                 ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.fill();
@@ -509,6 +510,14 @@ class Sky {
                 // shadow on the opposite rim
                 ctx.strokeStyle = 'rgba(0,0,0,0.25)';
                 ctx.beginPath(); ctx.arc(cx, cy, rr, Math.PI * -0.1, Math.PI * 0.9); ctx.stroke();
+            };
+            for (let k = 0; k < 26; k++) {
+                const cx = 8 + Math.random() * 112;
+                const cy = 6 + Math.random() * 52;
+                const rr = 1.2 + Math.pow(Math.random(), 2) * 6;
+                drawCrater(cx, cy, rr);
+                drawCrater(cx - 128, cy, rr);
+                drawCrater(cx + 128, cy, rr);
             }
             const tex = new THREE.CanvasTexture(c);
             tex.magFilter = tex.minFilter = THREE.NearestFilter;
@@ -766,7 +775,10 @@ class Sky {
             const br = (hex >> 16) & 255, bg = (hex >> 8) & 255, bb = hex & 255;
             for (let y = 0; y < 64; y++) {
                 for (let x = 0; x < 128; x++) {
-                    const n = nz.n2(x * 0.06, y * 0.06) * 0.30 + nz.n2(x * 0.16, y * 0.16) * 0.18;
+                    const a = x / 128 * Math.PI * 2;
+                    const ca = Math.cos(a), sa = Math.sin(a);
+                    const n = nz.n3(ca * 1.21, sa * 1.21, y * 0.06 + 2.1) * 0.30
+                            + nz.n3(ca * 3.22, sa * 3.22, y * 0.16) * 0.18;
                     const k = 0.78 + n;
                     const o = (y * 128 + x) * 4;
                     img.data[o] = Math.min(255, br * k);
