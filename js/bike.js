@@ -366,6 +366,7 @@ class Bike {
             : new THREE.Vector3(1, 0, 0).cross(dir).normalize();
         this.pitch = 0; this.roll = 0;
         this.lean = 0; this.leanRate = 0; this.riderSide = 0;
+        this._steerVisSm = 0;
         this.pitchRate = 0; this.yawRate = 0;
         this.crashed = false; this.crashTimer = 0;
         this.air = false; this.airTime = 0; this.rotAcc = 0;
@@ -1157,9 +1158,12 @@ class Bike {
         const fy = -CFG.SUS_REST + FD.y * dlF;
         const fz = halfWB + FD.z * dlF;
         // visual steering: rotate the whole front assembly (wheel, fork
-        // sliders, fender) around the steering-head axis by the handlebar angle
-        const st = this._steerVis || 0;
-        const steerAng = -st * 0.5;
+        // sliders, fender) around the steering-head axis. Smoothed and with a
+        // moderate lock angle so the bars/wheel don't snap sharply on input.
+        this._steerVisSm = (this._steerVisSm || 0)
+            + ((this._steerVis || 0) - (this._steerVisSm || 0)) * Math.min(1, 9 * dt);
+        const st = this._steerVisSm;
+        const steerAng = -st * 0.30;
         const cs = Math.cos(steerAng), sn = Math.sin(steerAng);
         const PZ = FD.top.z;
         const rotZ = (z) => PZ + (z - PZ) * cs;
@@ -1221,7 +1225,7 @@ class Bike {
         this.wheelF.rotation.y = steerAng;
         this.wheelF.rotation.x = this.wheelRot;
         this.wheelR.rotation.x = this.wheelRot;
-        this.bar.rotation.y = -st * 0.4;
+        this.bar.rotation.y = -st * 0.32;
         if (this._boostFlame) {
             const bv = this.boostVis || 0;
             // the flame belongs to real boost use only: holding Shift in the
