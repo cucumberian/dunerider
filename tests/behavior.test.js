@@ -350,5 +350,45 @@ console.log('== bike behaviour audit ==');
        runs + ' downhill runs, crashes=' + crashes);
 }
 
+// 11. a parked bike must not drive itself: stays put on a slope and in storm wind
+{
+    let seed = 77;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    let slopeSpot = null;
+    for (let i = 0; i < 1500 && !slopeSpot; i++) {
+        const d = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1);
+        if (d.lengthSq() < 0.01) continue;
+        d.normalize();
+        const t1 = new THREE.Vector3(1, 0, 0).cross(d);
+        if (t1.lengthSq() < 1e-4) t1.set(0, 0, 1).cross(d);
+        t1.normalize();
+        const g0 = planet.radiusAt(d), g1 = planet.radiusAt(d.clone().addScaledVector(t1, 10 / R).normalize());
+        const sl = (g1 - g0) / 10;
+        if (Math.abs(sl) > 0.25 && Math.abs(sl) < 0.65) slopeSpot = { d, t1, sl };
+    }
+    if (slopeSpot) {
+        const b = new Bike(scene, planet);
+        b.place(slopeSpot.d, slopeSpot.t1.clone().multiplyScalar(slopeSpot.sl > 0 ? -1 : 1).normalize());
+        for (let i = 0; i < 40; i++) b.update(dt, IN({}), weather, null);
+        const p0 = b.pos.clone();
+        for (let i = 0; i < 240; i++) b.update(dt, IN({}), weather, null);
+        ok('parked bike holds on a slope (does not self-drive)',
+           b.pos.distanceTo(p0) < 0.25 && b.vel.length() < 0.15,
+           'moved=' + b.pos.distanceTo(p0).toFixed(2) + ' m v=' + b.vel.length().toFixed(2));
+    }
+    const b = new Bike(scene, planet);
+    b.place(planet.spawnDir, spawnHeading());
+    const oldStorm = weather.stormFactor, oldWind = weather.windLocal.clone();
+    weather.stormFactor = 1;
+    weather.windLocal.set(1, 0, 0).multiplyScalar(22);
+    for (let i = 0; i < 30; i++) b.update(dt, IN({}), weather, null);
+    const p0 = b.pos.clone();
+    for (let i = 0; i < 240; i++) b.update(dt, IN({}), weather, null);
+    weather.stormFactor = oldStorm; weather.windLocal.copy(oldWind);
+    ok('parked bike is not blown away by storm wind',
+       b.pos.distanceTo(p0) < 0.25 && b.vel.length() < 0.15,
+       'moved=' + b.pos.distanceTo(p0).toFixed(2) + ' m v=' + b.vel.length().toFixed(2));
+}
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);

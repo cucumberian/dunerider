@@ -1183,6 +1183,19 @@ class Bike {
             this.vel.y += (wv.y - this.up.y * wd2) * wk;
             this.vel.z += (wv.z - this.up.z * wd2) * wk;
 
+            // Static hold on sand: with no rider input a parked bike must not
+            // creep downhill or get blown away by the storm wind. Fine sand /
+            // tyres hold it while the tangent speed is small; once moving
+            // faster than walking pace normal rolling physics takes over.
+            if (anyContact && !input.throttle && !input.brake && !input.boost && !input.hop) {
+                const vt = T.velH.copy(this.vel)
+                    .addScaledVector(this.up, -this.vel.dot(this.up));
+                const vs = vt.length();
+                if (vs > 1e-4 && vs < 2.5) {
+                    if (vs < 0.4) this.vel.addScaledVector(vt, -1);   // truly stopped
+                    else this.vel.addScaledVector(vt, -Math.min(vs, (CFG.G + 2.5) * h) / vs);
+                }
+            }
             // hop
             if (input.hop && this.groundTime > 0) {
                 this.vel.addScaledVector(this.up, 4.4);
