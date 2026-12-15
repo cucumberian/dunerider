@@ -300,8 +300,7 @@ console.log('== bike behaviour audit ==');
            Math.abs(b.lean - expected) < 0.2 && Math.sign(b.lean) === Math.sign(expected),
            'lean=' + b.lean.toFixed(2) + ' expected=' + expected.toFixed(2));
     }
-    // longitudinal part of the landing normal: flying along a slope the bike
-    // pitches to the slope there (not staying vertical)
+    // pitch stays under the rider's control in flight (no auto-alignment)
     if (spot) {
         const head = spot.t1.clone().multiplyScalar(spot.sl > 0 ? -1 : 1).normalize();
         const b = new Bike(scene, planet);
@@ -311,16 +310,12 @@ console.log('== bike behaviour audit ==');
         b.pos.addScaledVector(up, 8);
         b.vel.set(0, 0, 0);
         b.groundTime = 0; b.air = true; b.airTime = 0.4; b._noCrash = 99;
-        const land = b.pos.clone().normalize();
-        const hdL = head.clone().addScaledVector(land, -head.dot(land)).normalize();
-        const eps = 0.8 / R, cE = Math.cos(eps), sE = Math.sin(eps);
-        const hF = planet.radiusAt(land.clone().multiplyScalar(cE).addScaledVector(hdL, sE).normalize());
-        const hB = planet.radiusAt(land.clone().multiplyScalar(cE).addScaledVector(hdL, -sE).normalize());
-        const expectedP = Math.atan((hF - hB) / 1.6);
+        const p0 = 0.65;
+        b.pitch = p0; b.pitchRate = 0;
         for (let i = 0; i < 50; i++) b.update(dt, IN({}), weather, null);
-        ok('flight pitch follows the landing-slope normal',
-           Math.abs(b.pitch - expectedP) < 0.2 && Math.sign(b.pitch) === Math.sign(expectedP),
-           'pitch=' + b.pitch.toFixed(2) + ' expected=' + expectedP.toFixed(2));
+        ok('flight pitch is left to the rider (no auto-alignment)',
+           Math.abs(b.pitch - p0) < 0.12,
+           'pitch=' + b.pitch.toFixed(2) + ' (started ' + p0.toFixed(2) + ')');
     }
 }
 

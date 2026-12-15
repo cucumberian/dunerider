@@ -691,16 +691,6 @@ class Bike {
             if (this.heading.lengthSq() < 1e-8) this.heading.copy(T.right);
             this.heading.normalize();
         }
-        if (inCave) {
-            const vT = T.velH.copy(this.vel).addScaledVector(this.up, -this.vel.dot(this.up));
-            if (vT.lengthSq() > 0.25) {
-                vT.normalize();
-                if (vT.dot(this.heading) > -0.35) this.heading.lerp(vT, Math.min(1, 12 * h));
-            }
-            this.heading.addScaledVector(this.up, -this.heading.dot(this.up));
-            if (this.heading.lengthSq() < 1e-8) this.heading.copy(T.right);
-            this.heading.normalize();
-        }
 
         // slope along heading (from smoothed wheel heights), low-passed so
         // voxel steps don't jerk the pitch target around
@@ -869,18 +859,9 @@ class Bike {
                 // the bike; release and the mild damping lets it settle.
                 this.pitchRate += this.weightShift * 9.5 * h;
                 this.pitchRate -= this.pitchRate * (lean !== 0 ? 0.5 : 2.4) * h;
-                // Prepare the touchdown attitude for the PREDICTED landing
-                // slope (pitch along the heading there), unless the rider is
-                // actively flipping (weight shift).
-                const airPErr = normAngle(this._airPitchTarget - this.pitch);
-                if (Math.abs(this.weightShift) < 0.2 && (this._airProx || 0) > 0.01
-                    && Math.abs(airPErr) < 1.1) {
-                    // only a small attitude correction: a properly flipped /
-                    // upside-down bike gets no rescue from the auto-assist
-                    const prox = this._airProx;
-                    this.pitchRate += airPErr * 8.0 * prox * h;
-                    this.pitchRate -= this.pitchRate * 3.0 * prox * h;
-                }
+                // Pitch is 100% the rider's: no automatic alignment to the
+                // landing slope. Rotation in flight comes only from the body
+                // weight shift (CapsLock / Space); release and it damps.
                 this.pitchRate = THREE.MathUtils.clamp(this.pitchRate, -8.5, 8.5);
                 this.rotAcc += this.pitchRate * h;
                 // landing assist: level out gently when descending near the ground
@@ -913,7 +894,7 @@ class Bike {
             const slopeSide = this._slopeR || 0;
             const slopeAng = Math.atan(slopeSide);
             const vFwdNow = this.vel.dot(fwdFlat);
-            const aMaxLat = GRIP_MU * gLat * weather.gripMul();
+            const aMaxLat = GRIP_MU * gLat * (inCave ? 1 : weather.gripMul());
 
             // steering
             const speed = this.vel.length();
@@ -927,7 +908,6 @@ class Bike {
                 ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 1;
             let targetYawRate = -input.steer * 2.1 * speedAuth * steerAuth * dirF /
                 (1 + speed * 0.015);
-            if (inCave) targetYawRate = 0;      // tunnel walls steer the bike
             // tyres can only supply mu*N of lateral force: the corner radius
             // at speed is limited by a_lat = v * yawRate <= mu*g. Excess
             // steering saturates instead of demanding impossible grip.
@@ -1010,7 +990,7 @@ class Bike {
             // by the friction circle (mu * N), so a turn too fast for the
             // tyre simply slides wide instead of gripping infinitely.
             const side = T.side.copy(this.up).cross(fwd).normalize();
-            let latG = anyContact ? CFG.LAT_GRIP * weather.gripMul() : 0;
+            let latG = anyContact ? CFG.LAT_GRIP * (inCave ? 1 : weather.gripMul()) : 0;
             if (input.brake > 0.4 && Math.abs(input.steer) > 0.3) latG *= 0.3;
             if (!this.contacts[1]) latG *= 0.55;
             const vSide = this.vel.dot(side);
@@ -1046,7 +1026,7 @@ class Bike {
             const turnCap = Math.min(LEAN_TURN_MAX, leanRoom);
             const turnNeed = THREE.MathUtils.clamp(
                 Math.atan2(aLat, gLat), -turnCap, turnCap);
-            const leanEq = inCave ? 0 : slopeAng + turnNeed;
+            const leanEq = slopeAng + turnNeed;
             const manualSide = (typeof window !== 'undefined' && window._riderSide) || 0;
             // Closed-loop rider + chassis roll dynamics, in the spirit of the
             // classic counterweight motorcycle model (gyrobike):
@@ -1126,17 +1106,9 @@ class Bike {
                     .addScaledVector(sideL, -sE).normalize();
                 const hLt = terrain.radiusAt(dL);
                 const slopeLand = Math.atan((hR - hLt) / 1.6);
-                // forward slope at the landing point (normal component along
-                // the heading): the bike should pitch to it as well, otherwise
-                // it flies "vertical" over a steep downhill/uphill slope.
-                const dF = this._rs1.copy(land).multiplyScalar(cE)
-                    .addScaledVector(hdL, sE).normalize();
-                const hFw = terrain.radiusAt(dF);
-                const dB = this._rs1.copy(land).multiplyScalar(cE)
-                    .addScaledVector(hdL, -sE).normalize();
-                const hBk = terrain.radiusAt(dB);
-                this._airPitchTarget = Math.atan((hFw - hBk) / 1.6);
-                this._airProx = Math.max(0.15, Math.min(1, 1 - tAir / 1.5));
+                // Lateral roll only is automatic: aim it at the side slope
+                // in the predicted landing point. Pitch stays with the rider
+                // (weight shift), so no forward-slope computation is needed.
                 const airTarget = slopeLand + manualSide * 0.35;
                 leanRateAcc = 14.0 * (airTarget - this.lean) - 6.5 * this.leanRate;
             }
