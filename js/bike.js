@@ -1359,7 +1359,11 @@ class Bike {
         this.rider.position.z = -0.20 - 0.26 * w;         // hips: back/forward
         this.rider.position.x = (this.riderSide || 0) * 0.18; // hang off left/right
         this.rider.position.y = 0.78 - Math.abs(w) * 0.07; // crouch a bit
-        this.riderTorso.rotation.x = 0.35 - (this.air ? 0.28 : 0) + this.pitch * 0.2 - w * 0.62;
+        // While flipping, `pitch` is unbounded; feeding it straight into the
+        // torso made the rider (head/arms) swing inside the bike and look like
+        // he fell out. Use only the wrapped, clamped pitch lean.
+        const pvis = THREE.MathUtils.clamp(normAngle(this.pitch) * 0.2, -0.25, 0.25);
+        this.riderTorso.rotation.x = 0.35 - (this.air ? 0.28 : 0) + pvis - w * 0.62;
         this.riderTorso.rotation.y = st * 0.35;
         if (this.riderHead) this.riderHead.rotation.x = -w * 0.35;
         if (this.riderArmL) {
