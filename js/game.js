@@ -38,9 +38,10 @@ class Game {
         this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
         this.renderer.setPixelRatio(1);
         this.scene = new THREE.Scene();
-        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, 20000);
-
         this.sky = new Sky(this.scene);
+        // far plane covers the stars and the outermost planet; the sky shell
+        // itself stays behind the ~1 km terrain shell in the depth buffer
+        this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.5, this.sky.SKY_FAR);
         this.weather = new Weather(42);
         this.terrain = new Planet(this.scene, 7, { N: CFG.PLANET_N });
         // world generation is batched so the page stays responsive

@@ -183,6 +183,39 @@ for (const m of sky.duneMoons) ratioOk = ratioOk &&
 ok('sky visuals use true radii x uniform scale', ratioOk,
    'scale=' + k + ', sunR=' + sky.sunObj.geometry.parameters.radius.toFixed(2));
 
+// 5b) every sky body must render BEYOND the terrain shell in depth so dunes
+//     occlude moons correctly instead of the moon drawing through/over sand.
+//     Terrain chunks reach 800 m arc + half chunk diagonal (~120 m at N=768)
+//     + peaks (~250 m) => ~1.2 km worst case from the camera.
+{
+    const TERRAIN_REACH = 1200;
+    const camR = sky.DUNE_R + 300;                 // even on a mountain top
+    let minSurf = 1e9, minName = '';
+    for (const m of sky.duneMoons) {
+        const d = (m.orb - camR - m.r) * k;        // same-side alignment
+        if (d < minSurf) { minSurf = d; minName = m.name; }
+    }
+    for (const m of sky.moons) {
+        const rr = m.mesh.geometry.parameters.radius;   // already scaled
+        const d = (sky.DUNE_ORBIT - m.orb - camR) * k - rr;
+        if (d < minSurf) { minSurf = d; minName = m.name; }
+    }
+    const giantNear = (sky.DUNE_ORBIT - sky.GIANT_R - camR) * k;
+    if (giantNear < minSurf) { minSurf = giantNear; minName = 'Вен'; }
+    ok('sky bodies render past the terrain shell', minSurf > TERRAIN_REACH,
+       'closest surface ' + minSurf.toFixed(0) + 'm (' + minName + ') > ' +
+       TERRAIN_REACH + 'm');
+
+    let maxA = 0, maxR = sky.SUN_RADIUS;
+    for (const p of sky.planets) { maxA = Math.max(maxA, p.a); maxR = Math.max(maxR, p.r); }
+    for (const m of sky.duneMoons) maxR = Math.max(maxR, m.r);
+    const farthest = ((maxA + sky.GS_ORBIT + sky.DUNE_ORBIT + sky.DUNE_R) * k) + maxR * k;
+    ok('stars sit beyond the farthest sky body', sky.SKY_STAR_DIST > farthest,
+       'stars=' + sky.SKY_STAR_DIST.toFixed(0) + 'm, farthest=' + farthest.toFixed(0) + 'm');
+    ok('sky fits inside the camera far plane', sky.SKY_FAR > sky.SKY_STAR_DIST,
+       'far=' + sky.SKY_FAR.toFixed(0) + 'm, stars=' + sky.SKY_STAR_DIST.toFixed(0) + 'm');
+}
+
 // 6) Sun is a visible sphere object + glow; planets have meshes
 ok('Sun is a visible object',
    !!sky.sunObj && sky.sunObj.geometry.type === 'SphereGeometry' && !!sky.sunGlow && !!sky.sunObj.material);
@@ -296,6 +329,44 @@ ok('polar night stays dark at noon',
     const r1 = sky.moons[0].mesh.rotation.y;
     ok('Ven moons rotate about their own axis', Math.abs(r1 - r0) > 0.5,
        'dRot=' + (r1 - r0).toFixed(2) + ' rad per 1 rad orbit');
+}
+
+// 8d) Dune moons stay visible down to the true spherical horizon (the old
+// flat tangent-plane test hid them half a disc early) and hide once fully below
+{
+    const savedB1 = sky.duneMoonBasis.b1.clone();
+    const savedB2 = sky.duneMoonBasis.b2.clone();
+    const savedAng = sky.duneMoons.map(m => m.ang);
+    const savedSpin = sky.duneMoons.map(m => m.spin);
+    const savedDaySpin = sky.daySpin;
+    const m0 = sky.duneMoons[0];
+    const c = sky.DUNE_R + 3;                     // rider 3 m above the sand
+    const camObj = { position: new THREE.Vector3(0, c, 0) };
+    const placeAtElevation = (elev) => {
+        // moon centre on its orbit along a ray from the camera at elevation
+        // `elev` relative to the camera's tangent plane
+        const wy = Math.sin(elev), wz = Math.cos(elev);
+        const cd = c * wy;
+        const t = -cd + Math.sqrt(cd * cd + m0.orb * m0.orb - c * c);
+        const M = new THREE.Vector3(0, c + t * wy, t * wz).normalize();
+        sky.duneMoonBasis.b1.copy(M);
+        sky.duneMoonBasis.b2.set(1, 0, 0);
+        m0.ang = 0; m0.spin = 0; sky.daySpin = 0;
+        sky.updateVisuals(camObj);
+        return m0.mesh.visible;
+    };
+    // -0.01 rad is below the flat tangent plane but above the true horizon
+    // (dip = acos(R/(R+3)) = 0.048 rad) including the moon's angular radius
+    const visFlat = placeAtElevation(-0.01);
+    const visSphere = placeAtElevation(-0.12);
+    ok('Dune moon visible below the flat tangent plane', visFlat === true,
+       'centre elev=-0.01 rad');
+    ok('Dune moon hidden once fully below the spherical horizon', visSphere === false,
+       'centre elev=-0.12 rad');
+    sky.duneMoonBasis.b1.copy(savedB1);
+    sky.duneMoonBasis.b2.copy(savedB2);
+    sky.duneMoons.forEach((m, i) => { m.ang = savedAng[i]; m.spin = savedSpin[i]; });
+    sky.daySpin = savedDaySpin;
 }
 
 // 9) asteroid belt rocks are included as eclipse occluders too

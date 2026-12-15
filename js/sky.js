@@ -372,8 +372,12 @@ class Sky {
         // sets the periods of every other planet around the sun
         this.MU_SUN = 4 * Math.PI * Math.PI * Math.pow(this.GS_ORBIT, 3) / (this.T_GIANT * this.T_GIANT);
         this.DUNE_R = 2600;         // Dune's body radius (matches Planet.R)
-        this.SKY_SCALE = 0.03;      // uniform scale of the whole sky (distances AND radii):
-                                    // angular sizes and eclipse geometry stay true
+        this.SKY_SCALE = 0.8;       // uniform scale of the whole sky (distances AND radii):
+                                    // angular sizes and eclipse geometry stay true.
+                                    // It must keep every sky body beyond the terrain
+                                    // shell (~1 km): at 0.03 Dune's moons rendered only
+                                    // 66-288 m from the camera, so near dunes depth-clipped
+                                    // them and farther ridges were drawn behind them.
         this.SUN_RADIUS = 12000;    // Canopus model radius: larger than the inner planets (2400-6000),
                                     // small enough to leave their orbits clear; stylised
         this.eclipse = 1;           // fraction of the sun visible at the rider (1 = clear)
@@ -390,32 +394,13 @@ class Sky {
         scene.fog = this.fog;
         scene.background = new THREE.Color(0xd8c8a8);
 
-        // stars
-        const sg = new THREE.BufferGeometry();
-        const sp = new Float32Array(600 * 3);
-        const SR = 2400;
-        for (let i = 0; i < 600; i++) {
-            // uniform on the whole sphere: cos(theta) uniform in [-1, 1]
-            const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 2 - 1);
-            sp[i * 3] = Math.sin(p) * Math.cos(t) * 16000;
-            sp[i * 3 + 1] = Math.cos(p) * 16000;
-            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * 16000;
-        }
-        sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
-        this.stars = new THREE.Points(sg, new THREE.PointsMaterial({
-            color: 0xffffff, size: 2.2, sizeAttenuation: false,
-            transparent: true, opacity: 0, fog: false,
-        }));
-        this.stars.frustumCulled = false;
-        this.stars.renderOrder = -90;
-        scene.add(this.stars);
-
         this.sunDir = new THREE.Vector3(0, 1, 0);    // apparent sun from the rider (parallax)
         this.sunDirC = new THREE.Vector3(0, 1, 0);   // direction to the sun from Dune's centre
         this.giantSunDir = new THREE.Vector3(0, 1, 0); // direction to the sun from the giant
         this._uSunDir = { value: new THREE.Vector3(0, 1, 0) };
         this._buildGiant();
         this._buildSkyBodies();
+        this._buildStars();
         this.giantGroup.scale.setScalar(this.SKY_SCALE);
         this._sunI = 1;
         // color keyframes over the day
@@ -897,6 +882,35 @@ class Sky {
         this._shadowAll = [];          // main + active belt rocks (single-point test)
     }
 
+    // Stars sit beyond the farthest position any sky body can reach from the
+    // rider (Ревона on the opposite side of the star from Dune). SKY_FAR is
+    // the camera far plane the Game uses so the whole sky stays unclipped.
+    _buildStars() {
+        let maxA = 0;
+        for (const p of this.planets) if (p.a > maxA) maxA = p.a;
+        const reach = (maxA + this.GS_ORBIT + this.DUNE_ORBIT + this.DUNE_R + 2000) * this.SKY_SCALE;
+        this.SKY_STAR_DIST = reach * 1.15;
+        this.SKY_FAR = this.SKY_STAR_DIST * 1.25;
+        const sg = new THREE.BufferGeometry();
+        const sp = new Float32Array(600 * 3);
+        const SR = this.SKY_STAR_DIST;
+        for (let i = 0; i < 600; i++) {
+            // uniform on the whole sphere: cos(theta) uniform in [-1, 1]
+            const t = Math.random() * Math.PI * 2, p = Math.acos(Math.random() * 2 - 1);
+            sp[i * 3] = Math.sin(p) * Math.cos(t) * SR;
+            sp[i * 3 + 1] = Math.cos(p) * SR;
+            sp[i * 3 + 2] = Math.sin(p) * Math.sin(t) * SR;
+        }
+        sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+        this.stars = new THREE.Points(sg, new THREE.PointsMaterial({
+            color: 0xffffff, size: 2.2, sizeAttenuation: false,
+            transparent: true, opacity: 0, fog: false,
+        }));
+        this.stars.frustumCulled = false;
+        this.stars.renderOrder = -90;
+        this.scene.add(this.stars);
+    }
+
     // Refresh every occluder's heliocentric position (in the inertial frame
     // tied to ringE1/ringE2, before the daily sky rotation).
     _updateShadowBodies() {
@@ -1310,16 +1324,24 @@ class Sky {
             pl.mesh.position.copy(cam).add(this._pVec);
         }
 
-        // Dune's two moons: true orbit around Dune, scaled the same way; hide
-        // them below the local horizon / behind the planet
+        // Dune's two moons: true orbit around Dune, scaled the same way. Hide
+        // a moon only when its whole disc is below Dune's true spherical
+        // horizon: the old flat tangent-plane test (dot > 0) cut the moon off
+        // ~dip + angular radius early, so it popped out at the horizon.
+        const camLen = cam.length();
         const upc = this._mup.copy(cam);
-        if (upc.lengthSq() < 1) upc.set(0, 1, 0); else upc.normalize();
+        if (camLen < 1) upc.set(0, 1, 0); else upc.divideScalar(camLen);
+        const dip = camLen > this.DUNE_R
+            ? Math.acos(Math.min(1, this.DUNE_R / camLen)) : 0;
         for (const m of this.duneMoons) {
             const ca = Math.cos(m.ang), sa = Math.sin(m.ang);
             this._mdir.copy(this.duneMoonBasis.b1).multiplyScalar(ca)
                 .addScaledVector(this.duneMoonBasis.b2, sa)
                 .applyAxisAngle(ax, spin).multiplyScalar(m.orb).sub(cam);
-            const above = this._mdir.dot(upc) > 0.0;
+            const dist = this._mdir.length() || 1;
+            const elev = Math.asin(THREE.MathUtils.clamp(this._mdir.dot(upc) / dist, -1, 1));
+            const rho = Math.asin(Math.min(1, m.r / dist));
+            const above = elev + rho > -dip;
             m.mesh.visible = above;
             if (above) {
                 m.mesh.position.copy(cam).addScaledVector(this._mdir, k);
