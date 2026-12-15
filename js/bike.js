@@ -9,6 +9,8 @@ const BAL_KP = 1.5, BAL_KD = 0.6;
 const LEAN_TURN_MAX = 1.0;      // max lean-demand from cornering, rad
 const BAL_DAMP = 3.2;           // roll-rate damping from tyres / rider
 const LEAN_TIP = 1.2;           // absolute lean beyond which it goes down
+const IMPACT_ABSORB = 0.035;    // speed fraction lost per m/s of normal impact
+const SAND_CLIMB_LOSS = 0.75;   // extra uphill rolling loss in deep sand
 
 function normAngle(a) {
     while (a > Math.PI) a -= Math.PI * 2;
@@ -338,9 +340,10 @@ class Bike {
         g.add(this.lightTarget);
         this.light.target = this.lightTarget;
         // soft warm pool on the sand directly under the bike (night only)
-        this.bellyLight = new THREE.PointLight(0xffd8a0, 0, 24, 1.1);
-        this.bellyLight.position.set(0, -0.95, 0);
+        this.bellyLight = new THREE.PointLight(0xffd8a0, 0, 20, 1.0);
+        this.bellyLight.position.set(0, 0.05, 0);
         g.add(this.bellyLight);
+        this._lampMat = M.lamp;
         scene.add(g);
         this.wheelRot = 0;
         const hd = new THREE.Vector3(1, 0, 0).cross(this.terrain.spawnDir).normalize();
@@ -405,7 +408,8 @@ class Bike {
     setHeadlight(night) {
         const k = typeof night === 'number' ? THREE.MathUtils.clamp(night, 0, 1) : (night ? 1 : 0);
         this.light.intensity = 6.5 * k;
-        if (this.bellyLight) this.bellyLight.intensity = 4.5 * k;
+        if (this.bellyLight) this.bellyLight.intensity = 3.5 * k;
+        if (this._lampMat) this._lampMat.emissive.setRGB(0.9 * k, 0.84 * k, 0.66 * k);
     }
 
     // Forward = heading re-projected onto the plane of the current up axis.
@@ -774,9 +778,18 @@ class Bike {
                 const dec = Math.min(CFG.BRAKE_ACC * input.brake * longGrip * h, vLen);
                 if (vLen > 0.01) this.vel.addScaledVector(velH.normalize(), -dec);
             }
-            // drag: aero + rolling + sinking into soft sand
+            // drag: aero + rolling + sinking into soft sand. Climbing through
+            // sand is much less efficient than rolling on the flat: the tyres
+            // plough a berm, so uphills cost extra energy proportional to the
+            // slope and how deep the bike is sunk (also reduces the launch
+            // when hitting a ramp).
             if (vLen > 0.02) {
-                const dragA = 0.0029 * vLen * vLen + (anyContact ? CFG.SAND_DRAG * this.sink * (0.4 + weather.stormFactor) : 0);
+                const uphill = Math.max(0, this._slopeF || 0);
+                const sandClimb = anyContact
+                    ? CFG.G * uphill * SAND_CLIMB_LOSS * (0.55 + this.sink * 1.6) : 0;
+                const dragA = 0.0029 * vLen * vLen
+                    + (anyContact ? CFG.SAND_DRAG * this.sink * (0.4 + weather.stormFactor) : 0)
+                    + sandClimb;
                 const dec = Math.min(dragA * h, vLen);
                 this.vel.addScaledVector(velH.normalize(), -dec);
             }
@@ -933,10 +946,17 @@ class Bike {
             terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, nG);
             const vn = this.vel.dot(nG);          // < 0 = moving into the surface
             if (vn < 0) {
-                // inelastic on soft sand: keep the tangential part (slide
-                // along the face), no restitution — the suspension and sand
-                // absorb the hit, the bike is not a ball
+                const impact = -vn;
+                // inelastic on soft sand: kill the normal part, then absorb
+                // PART of the remaining kinetic energy into the sand and
+                // suspension. Hitting a rising slope at speed used to keep
+                // nearly all tangential speed and rocket up it; now a hard
+                // impact scrubs speed proportionally (energy -> deformation
+                // of sand + damper heat), while gentle contacts lose almost
+                // nothing.
                 this.vel.addScaledVector(nG, -vn);
+                const absorb = Math.min(0.55, impact * IMPACT_ABSORB * (0.6 + this.sink * 1.5));
+                if (absorb > 0) this.vel.multiplyScalar(1 - absorb);
                 // sand friction on the contact: steep faces slide, flat
                 // landings scrub the tangential speed
                 const vn2 = this.vel.dot(nG);
