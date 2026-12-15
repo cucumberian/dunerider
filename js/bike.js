@@ -686,33 +686,29 @@ class Bike {
             const speed = this.vel.length();
             const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
             const steerAuth = anyContact ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 0.35;
-            let targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
+            const targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
                 (1 + speed * 0.015);
-            // ---- lateral balance -------------------------------------------
-            // The rider shifts weight and leans to balance the COG between
-            // gravity along the side slope and the centrifugal force:
-            //   leanReq = atan(slopeSide) + atan(vFwd * yawRate / g)
-            // A motorcycle cannot lean past its limit, so on the ground the
-            // turn rate is capped by the remaining lean budget. Exceeding the
-            // limit (e.g. a sudden steep side slope or a slide) tips the bike
-            // over sideways.
-            const gLat = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
-            const slopeSide = this._slopeR || 0;
-            const slopeAng = Math.atan(slopeSide);
-            const vFwdNow = this.vel.dot(fwdFlat);
-            const leanBudget = Math.max(0.12, CFG.LEAN_MAX - Math.abs(slopeAng));
-            const maxYaw = gLat * Math.tan(leanBudget) / Math.max(6, Math.abs(vFwdNow));
-            if (anyContact) targetYawRate = THREE.MathUtils.clamp(targetYawRate, -maxYaw, maxYaw);
             this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
             this.heading.applyAxisAngle(this.up, this.yawRate * h);
             // keep the heading in the tangent plane of the up axis
             this.heading.addScaledVector(this.up, -this.heading.dot(this.up)).normalize();
-            const leanReq = slopeAng + Math.atan2(vFwdNow * this.yawRate, gLat);
-            const rollTarget = THREE.MathUtils.clamp(-leanReq, -CFG.LEAN_MAX, CFG.LEAN_MAX);
-            this.roll += (rollTarget - this.roll) * Math.min(1, 8 * h);
-            if (anyContact && Math.abs(leanReq) > CFG.LEAN_MAX * 1.12) {
+            // ---- lateral balance -------------------------------------------
+            // Rider + centrifugal balance: lean into the slope and the turn.
+            // The steering response stays arcade-fast; the centrifugal share
+            // is scaled by 0.35 (the rider hangs off / counter-steers), so
+            // normal turns don't feel capped. Only when the combined demand
+            // exceeds CFG.LEAN_MAX for a while does the bike go down sideways.
+            const gLat = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
+            const slopeSide = this._slopeR || 0;
+            const slopeAng = Math.atan(slopeSide);
+            const vFwdNow = this.vel.dot(fwdFlat);
+            const leanReq = slopeAng + 0.35 * Math.atan2(vFwdNow * this.yawRate, gLat);
+            const rollTarget = THREE.MathUtils.clamp(
+                input.steer * (0.28 + speed * 0.006) - 0.8 * slopeAng, -0.95, 0.95);
+            this.roll += (rollTarget - this.roll) * Math.min(1, 5 * h);
+            if (anyContact && Math.abs(leanReq) > CFG.LEAN_MAX) {
                 this._leanOver = (this._leanOver || 0) + h;
-                if (this._leanOver > 0.2) {
+                if (this._leanOver > 0.25) {
                     this._leanOver = 0;
                     this.crashed = true; this.crashTimer = 1.4;
                     this.crashDir = leanReq > 0 ? -1 : 1;
@@ -769,14 +765,18 @@ class Bike {
                 const dec = Math.min(dragA * h, vLen);
                 this.vel.addScaledVector(velH.normalize(), -dec);
             }
-            // lateral grip (drift when braking into a turn)
+            // lateral grip (drift when braking into a turn). Only while a
+            // tyre touches the ground: in the air there is nothing to grip,
+            // so the velocity vector must stay ballistic (steering in the air
+            // only rotates the bike, it cannot "bank" the trajectory like a
+            // glider).
             const side = T.side.copy(this.up).cross(fwd).normalize();
-            let latG = CFG.LAT_GRIP * weather.gripMul();
+            let latG = anyContact ? CFG.LAT_GRIP * weather.gripMul() : 0;
             if (input.brake > 0.4 && Math.abs(input.steer) > 0.3) latG *= 0.3;
             if (!this.contacts[1]) latG *= 0.55;
             const vSide = this.vel.dot(side);
             this._drift = vSide / Math.max(1, this.vel.length());
-            this.vel.addScaledVector(side, -vSide * Math.min(1, latG * h));
+            if (latG > 0) this.vel.addScaledVector(side, -vSide * Math.min(1, latG * h));
 
             // storm wind pushes the bike along the local surface (weather.windLocal
             // is already the tangent wind under the rider)
@@ -858,46 +858,6 @@ class Bike {
         let sinkAcc = 0, cnt = 0;
         for (let i = 0; i < 2; i++) if (this.contacts[i]) { sinkAcc += (CFG.SUS_REST - this.lens[i]) / CFG.SUS_REST; cnt++; }
         this.sink += ((cnt ? sinkAcc / cnt : 0) - this.sink) * Math.min(1, 10 * h);
-
-        // sand spray from the wheels. Sand leaves the tyre tangentially to the
-        // CONTACT PATCH: the surface normal at the contact point decides which
-        // way "up" is, the tangential part of the wheel velocity decides which
-        // way it is thrown (backwards, opposite the tyre travel). The old call
-        // passed world X/Z velocity and a world +Y kick, i.e. it assumed a flat
-        // planet — on a sphere the spray flew sideways or straight into the
-        // ground depending on where you rode.
-        if (sandFX && !this.crashed) {
-            const spd = this.vel.length();
-            const nS = this._sn;
-            for (let i = 0; i < 2; i++) {
-                if (!this.contacts[i]) continue;
-                const cp = i === 1 ? this._rearContact : this._frontContact;
-                if (!cp) continue;
-                terrain.normalAtXYZ(cp.x, cp.y, cp.z, nS);
-                const vN = this.vel.dot(nS);
-                const vtx = this.vel.x - nS.x * vN;
-                const vty = this.vel.y - nS.y * vN;
-                const vtz = this.vel.z - nS.z * vN;
-                const intensity = this.sink * spd * (i === 1 ? (0.5 + input.throttle) : 0.4)
-                    * (1 + (this.boostVis || 0) * 1.5);
-                const n = Math.min(22, Math.floor(intensity * 2.2));
-                if (n > 0) {
-                    sandFX.wheel(cp.x, cp.y, cp.z, vtx, vty, vtz,
-                        nS.x, nS.y, nS.z, n,
-                        (i === 1 ? 2.4 : 1.5) + this.sink * 2.2,
-                        i === 1 ? 0.3 + 0.35 * input.throttle : 0.15);
-                }
-            }
-            // carving tracks into the sand
-            if (spd > 2) {
-                const depth = Math.min(1.1, 0.2 + this.sink * 1.4) * Math.min(1, spd / 14);
-                for (let i = 0; i < 2; i++) {
-                    if (!this.contacts[i]) continue;
-                    const cp = i === 1 ? this._rearContact : this._frontContact;
-                    if (cp) terrain.carveXYZ(cp.x, cp.y, cp.z, depth);
-                }
-            }
-        }
 
         // stuck rescue: buried or pinned against a slope with throttle applied
         if (!this.crashed && anyContact && input.throttle > 0 && this.vel.length() < 0.8) {
@@ -1031,6 +991,56 @@ class Bike {
         for (let s = 0; s < sub; s++) this._step(h, input, weather, sandFX);
         this.speedKmh = this.vel.length() * 3.6;
         this._updateMesh(dt);
+        if (sandFX && !this.crashed) this._wheelFX(dt, input, sandFX);
+    }
+
+    // Sand spray + carved tracks from the REAL wheel-ground contact patches.
+    // The physics probe uses the smoothed radial ground; the visible wheel is
+    // shifted by the fork/swingarm travel and the chassis pitch/roll, so
+    // spraying from the probe looked like sand came out of thin air. Here the
+    // patch is the world point directly under each rendered wheel, dropped
+    // onto the current sand surface.
+    _wheelFX(dt, input, sandFX) {
+        const terrain = this.terrain;
+        const spd = this.vel.length();
+        if (spd < 0.2) return;
+        this.group.updateMatrixWorld(true);
+        const nS = this._sn;
+        const pt = this._tv || (this._tv = new THREE.Vector3());
+        const dir = this._tv2 || (this._tv2 = new THREE.Vector3());
+        for (let i = 0; i < 2; i++) {
+            if (!this.contacts[i]) continue;
+            const w = i === 1 ? this.wheelR : this.wheelF;
+            const rad = i === 1 ? CFG.WHEEL_R * 1.06 : CFG.WHEEL_R;
+            // wheelF/wheelR spin about X; the patch is directly under the axle
+            // at the bottom of the tyre, in chassis (group) local coordinates
+            pt.set(0, w.position.y - rad, w.position.z);
+            this.group.localToWorld(pt);
+            dir.copy(pt).normalize();
+            const gy = terrain.radiusAt(dir);
+            pt.copy(dir).multiplyScalar(gy + 0.04);
+            const store = i === 1 ? this._rearContact : this._frontContact;
+            if (store) store.copy(pt); else if (i === 1) this._rearContact = pt.clone();
+            else this._frontContact = pt.clone();
+            terrain.normalAtXYZ(pt.x, pt.y, pt.z, nS);
+            const vN = this.vel.dot(nS);
+            const vtx = this.vel.x - nS.x * vN;
+            const vty = this.vel.y - nS.y * vN;
+            const vtz = this.vel.z - nS.z * vN;
+            const intensity = this.sink * spd * (i === 1 ? (0.5 + input.throttle) : 0.4)
+                * (1 + (this.boostVis || 0) * 1.5);
+            const n = Math.min(30, Math.floor(intensity * 2.2 * 2.5));
+            if (n > 0) {
+                sandFX.wheel(pt.x, pt.y, pt.z, vtx, vty, vtz,
+                    nS.x, nS.y, nS.z, n,
+                    (i === 1 ? 2.4 : 1.5) + this.sink * 2.2,
+                    i === 1 ? 0.3 + 0.35 * input.throttle : 0.15);
+            }
+            if (spd > 2) {
+                const depth = Math.min(1.1, 0.2 + this.sink * 1.4) * Math.min(1, spd / 14) * 0.75;
+                terrain.carveXYZ(pt.x, pt.y, pt.z, depth);
+            }
+        }
     }
 
     _updateMesh(dt) {

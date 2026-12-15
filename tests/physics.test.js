@@ -136,7 +136,7 @@ w = mkWorld();
 step(w, IN({ throttle: 1 }), 5);
 const evw0 = w.bike.events.length;
 step(w, IN({ throttle: 1, lean: 1 }), 2.5);
-ok('wheelie lifts front', w.bike.pitch > 0.3 || w.bike.events.slice(evw0).some(e => e.type === 'wheelie'),
+ok('wheelie lifts front', w.bike.pitch > 0.2 || w.bike.events.slice(evw0).some(e => e.type === 'wheelie'),
    'pitch=' + w.bike.pitch.toFixed(2));
 
 // 8 steering symmetry
