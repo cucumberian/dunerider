@@ -529,8 +529,8 @@ class Game {
         }
     }
 
-    _ptext(ctx, txt, x, y, col, align) {
-        ctx.font = 'bold 13px monospace';
+    _ptext(ctx, txt, x, y, col, align, size) {
+        ctx.font = 'bold ' + (size || 13) + 'px monospace';
         ctx.textAlign = align || 'center';
         ctx.textBaseline = 'middle';
         ctx.lineWidth = 3;
@@ -592,6 +592,46 @@ class Game {
                     ['ЛУНЫ', 'Креллн (пятна — мышь-кенгуру) и Арвон (рельеф кулака).'],
                 ],
                 desc: 'Единственный во Вселенной источник Пряности. Игрок находится здесь; орбита Дюны лежит в одной плоскости с лунами и поясом астероидов Вена.',
+            };
+        }
+        if (key.startsWith('vn')) {
+            const m = sky.moons[+key.slice(2)];
+            if (!m) return null;
+            const per = 2 * Math.PI / m.sp;
+            const d2 = sky.DUNE_ORBIT * sky.DUNE_ORBIT + m.orb * m.orb
+                - 2 * sky.DUNE_ORBIT * m.orb * Math.cos(m.ang - sky.orbitPhase);
+            return {
+                name: m.name,
+                type: 'Луна Вена · размером с Дюну',
+                fields: [
+                    ['РАДИУС / ДИАМЕТР', m.r + ' / ' + (m.r * 2) + ' ед.'],
+                    ['ОРБИТА ВОКРУГ ВЕНА', m.orb + ' ед.'],
+                    ['ПЕРИОД', fmtT(per)],
+                    ['РАССТОЯНИЕ ДО ДЮНЫ', Math.sqrt(Math.max(0, d2)).toFixed(0) + ' ед.'],
+                    ['ТЕМПЕРАТУРА', '−170 °C'],
+                    ['АТМОСФЕРА', 'Нет (каменисто-ледяная кора).'],
+                ],
+                desc: 'Спутник газового гиганта Вена; по размеру сравним с Дюной. Обращается в экваториальной плоскости Вена, в одной плоскости с поясом астероидов.',
+            };
+        }
+        if (key.startsWith('dm')) {
+            const i = +key.slice(2);
+            const m = sky.duneMoons[i];
+            if (!m) return null;
+            const per = 2 * Math.PI / m.sp;
+            return {
+                name: m.name,
+                type: i === 0 ? 'Первая луна Арракиса' : 'Вторая луна Арракиса',
+                fields: [
+                    ['РАДИУС / ДИАМЕТР', m.r + ' / ' + (m.r * 2) + ' ед.'],
+                    ['ОРБИТА ВОКРУГ ДЮНЫ', m.orb + ' ед.'],
+                    ['ПЕРИОД', fmtT(per)],
+                    ['ТЕМПЕРАТУРА', '−90 °C (затмения Веном)'],
+                    ['АТМОСФЕРА', 'Нет.'],
+                ],
+                desc: i === 0
+                    ? 'Креллн: тёмные пятна на поверхности складываются в силуэт пустынной мыши-кенгуру (Муад’Диб).'
+                    : 'Арвон: рельеф поверхности образует рисунок человеческого кулака.',
             };
         }
         const pl = sky.planets.find(p => p.name === key);
@@ -694,8 +734,10 @@ class Game {
         const maxA = Math.max(...sky.planets.map(p => p.a));
         const zoom = v.zoom;
         const kOrb = (L.Rmax / maxA) * zoom;
-        const kBody = kOrb * 1.6;      // discs in true relative sizes (enlarged vs orbits)
+        const kBody = kOrb;            // true relative body sizes
         const P = (a, ang) => [cx + Math.cos(ang) * a * kOrb, cy - Math.sin(ang) * a * kOrb];
+        const giantP = sky.planets.find(p => p.giant);
+        const giantPos = giantP ? P(giantP.a, sky.yearPhase) : null;
         const colors = { 'Себан': '#ffb43c', 'Менарис': '#e8d8a8', 'Экстарис': '#9fd8c8',
                          'Вен': '#d8b48a', 'Ревона': '#eaf7ff', 'Арракис': '#d9a13a' };
 
@@ -706,15 +748,59 @@ class Game {
             ctx.beginPath(); ctx.arc(cx, cy, p.a * kOrb, 0, Math.PI * 2); ctx.stroke();
         }
 
+        // asteroid belt of Ven: translucent annulus + live rock positions
+        if (giantPos && sky.beltRings && sky.beltRings.length) {
+            if (!this._beltRange) {
+                let mn = 1e9, mx = 0;
+                for (const br of sky.beltRings) for (const rk of br.rocks) {
+                    const rr = Math.hypot(rk.x, rk.z);
+                    if (rr - rk.r < mn) mn = rr - rk.r;
+                    if (rr + rk.r > mx) mx = rr + rk.r;
+                }
+                this._beltRange = { mn, mx };
+            }
+            const R1 = this._beltRange.mn * kOrb, R2 = this._beltRange.mx * kOrb;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(giantPos[0], giantPos[1], R2, 0, Math.PI * 2);
+            ctx.arc(giantPos[0], giantPos[1], R1, 0, Math.PI * 2, true);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(170,160,140,0.13)';
+            ctx.fill('evenodd');
+            ctx.strokeStyle = 'rgba(170,160,140,0.32)';
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(giantPos[0], giantPos[1], R1, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.arc(giantPos[0], giantPos[1], R2, 0, Math.PI * 2); ctx.stroke();
+            ctx.fillStyle = 'rgba(210,195,165,0.8)';
+            for (const br of sky.beltRings) {
+                const th = br.pts.rotation.y, ct = Math.cos(th), st = Math.sin(th);
+                for (const rk of br.rocks) {
+                    const xr = rk.x * ct + rk.z * st;
+                    const zr = -rk.x * st + rk.z * ct;
+                    const sz = Math.max(1, Math.min(3, rk.r * kOrb * 2));
+                    ctx.fillRect(giantPos[0] + xr * kOrb - sz / 2, giantPos[1] + zr * kOrb - sz / 2, sz, sz);
+                }
+            }
+            ctx.restore();
+            if (zoom >= 0.9) {
+                ctx.font = '11px monospace';
+                ctx.fillStyle = 'rgba(190,180,160,0.85)';
+                ctx.textAlign = 'left';
+                ctx.fillText('пояс астероидов', giantPos[0] + R2 * 0.72, giantPos[1] + R2 * 0.72);
+            }
+        }
+
         // Canopus: glow + core
         const sunR = Math.max(3, sky.SUN_RADIUS * kBody);
-        const gg = ctx.createRadialGradient(cx, cy, 0, cx, cy, sunR * 8 + 18);
-        gg.addColorStop(0, 'rgba(255,248,214,0.96)');
-        gg.addColorStop(0.25, 'rgba(255,224,130,0.55)');
-        gg.addColorStop(1, 'rgba(255,160,60,0)');
+        // compact halo: it must not swallow the inner orbits on the map
+        const haloR = sunR * 2.0 + 10;
+        const gg = ctx.createRadialGradient(cx, cy, 0, cx, cy, haloR);
+        gg.addColorStop(0, 'rgba(255,252,235,0.94)');
+        gg.addColorStop(0.35, 'rgba(255,238,185,0.42)');
+        gg.addColorStop(1, 'rgba(255,190,90,0)');
         ctx.fillStyle = gg;
-        ctx.beginPath(); ctx.arc(cx, cy, sunR * 8 + 18, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#fff4c4';
+        ctx.beginPath(); ctx.arc(cx, cy, haloR, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fffbe8';
         ctx.beginPath(); ctx.arc(cx, cy, sunR, 0, Math.PI * 2); ctx.fill();
         hits.push({ key: 'sun', x: cx, y: cy, r: Math.max(sunR, 8) });
         if (hover === 'sun') {
@@ -727,6 +813,7 @@ class Game {
             name: p.name, a: p.a, r: p.r,
             ang: p.giant ? sky.yearPhase : p.ang, giant: !!p.giant,
         }));
+        let dunePos = null;
         for (const b of list) {
             const pos = P(b.a, b.ang);
             const rpx = Math.max(3, b.r * kBody);
@@ -752,6 +839,7 @@ class Game {
                 ctx.restore();
                 const dpos = [pos[0] + Math.cos(sky.orbitPhase) * dOrbR,
                               pos[1] - Math.sin(sky.orbitPhase) * dOrbR];
+                dunePos = dpos;
                 const dR = Math.max(3, sky.DUNE_R * kBody);
                 ctx.fillStyle = colors['Арракис'];
                 ctx.strokeStyle = 'rgba(0,0,0,0.7)';
@@ -767,6 +855,57 @@ class Game {
             }
         }
 
+        // moons of Ven (4) — orbits, discs, labels at zoom
+        if (giantPos) {
+            for (let i = 0; i < sky.moons.length; i++) {
+                const m = sky.moons[i];
+                const orbR = m.orb * kOrb;
+                ctx.strokeStyle = 'rgba(190,170,140,0.30)';
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath(); ctx.arc(giantPos[0], giantPos[1], orbR, 0, Math.PI * 2); ctx.stroke();
+                ctx.setLineDash([]);
+                const mp = [giantPos[0] + Math.cos(m.ang) * orbR, giantPos[1] - Math.sin(m.ang) * orbR];
+                const rr = Math.max(2.0, m.r * kBody);
+                ctx.fillStyle = ['#d8c8a8', '#b8a890', '#c8b090', '#a89878'][i % 4];
+                ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+                ctx.lineWidth = 1;
+                ctx.beginPath(); ctx.arc(mp[0], mp[1], rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                hits.push({ key: 'vn' + i, x: mp[0], y: mp[1], r: Math.max(rr, 5) });
+                if (hover === 'vn' + i) {
+                    ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(mp[0], mp[1], rr + 5, 0, Math.PI * 2); ctx.stroke();
+                }
+                if (zoom >= 1.3) {
+                    this._ptext(ctx, m.name, mp[0], mp[1] - rr - 8, '#e6d8bc', 'center', 11);
+                }
+            }
+        }
+        // moons of Dune: Krelln and Arvon
+        if (dunePos) {
+            for (let i = 0; i < sky.duneMoons.length; i++) {
+                const m = sky.duneMoons[i];
+                const orbR = m.orb * kOrb;
+                ctx.strokeStyle = 'rgba(210,180,110,0.38)';
+                ctx.setLineDash([2, 3]);
+                ctx.beginPath(); ctx.arc(dunePos[0], dunePos[1], orbR, 0, Math.PI * 2); ctx.stroke();
+                ctx.setLineDash([]);
+                const mp = [dunePos[0] + Math.cos(m.ang) * orbR, dunePos[1] - Math.sin(m.ang) * orbR];
+                const rr = Math.max(1.8, m.r * kBody);
+                ctx.fillStyle = i === 0 ? '#c4b8a4' : '#b6aa96';
+                ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+                ctx.lineWidth = 1;
+                ctx.beginPath(); ctx.arc(mp[0], mp[1], rr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+                hits.push({ key: 'dm' + i, x: mp[0], y: mp[1], r: Math.max(rr, 5) });
+                if (hover === 'dm' + i) {
+                    ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(mp[0], mp[1], rr + 4, 0, Math.PI * 2); ctx.stroke();
+                }
+                if (zoom >= 1.8) {
+                    this._ptext(ctx, m.name, mp[0], mp[1] - rr - 8, '#e6d8bc', 'center', 11);
+                }
+            }
+        }
+
         // header
         ctx.textAlign = 'left';
         const tSize = Math.min(26, Math.max(18, W * 0.021));
@@ -775,7 +914,7 @@ class Game {
         ctx.fillText('ПЛАНЕТАРИЙ · СИСТЕМА КАНОПУСА', 24, 38);
         ctx.font = '14px monospace';
         ctx.fillStyle = '#b8c4da';
-        ctx.fillText('вид сверху · колесо — зум · ЛКМ — панорама', 24, 60);
+        ctx.fillText('вид сверху · диски в истинном масштабе · колесо — зум · ЛКМ — панорама', 24, 60);
         ctx.fillText('двойной клик — сброс · TAB — закрыть', 24, 78);
 
         // right panel: hovered body dossier, or the size legend
@@ -839,7 +978,9 @@ class Game {
             }
             ctx.fillStyle = '#9fb0c8';
             ctx.font = '12px monospace';
-            ctx.fillText('диски в панели — в одном масштабе', px0, H - 56);
+            ctx.fillText('луны Вена: r 1900–2600', px0, H - 88);
+            ctx.fillText('луны Дюны: r 180–225', px0, H - 72);
+            ctx.fillText('диски в панели — один масштаб', px0, H - 56);
             ctx.fillText('наведите на тело на карте', px0, H - 40);
         }
         ctx.fillStyle = '#9fb0c8';

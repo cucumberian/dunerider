@@ -361,7 +361,7 @@ class Sky {
         // from it instead of an arbitrary per-body constant.
         // Canopus system scale: the giant Ven is 10x Dune's radius, the
         // inner planets are Dune-sized, and Ven's moons are Dune-sized too.
-        this.GS_ORBIT = 130000;    // giant -> star (Canopus)
+        this.GS_ORBIT = 195000;    // giant -> star (Canopus); +50% distance from the star
         this.DUNE_ORBIT = 57200;   // Dune -> giant (2.2 x Ven radius: close & dramatic)
         this.GIANT_R = 26000;      // Ven radius (10 x Dune)
         this.T_DUNE = 1150;        // Dune's orbital period around the giant, s
@@ -372,10 +372,10 @@ class Sky {
         // sets the periods of every other planet around the sun
         this.MU_SUN = 4 * Math.PI * Math.PI * Math.pow(this.GS_ORBIT, 3) / (this.T_GIANT * this.T_GIANT);
         this.DUNE_R = 2600;         // Dune's body radius (matches Planet.R)
-        this.SKY_SCALE = 0.04;      // uniform scale of the whole sky (distances AND radii):
+        this.SKY_SCALE = 0.03;      // uniform scale of the whole sky (distances AND radii):
                                     // angular sizes and eclipse geometry stay true
-        this.SUN_RADIUS = 28000;    // Canopus model radius: largest body in the system (larger than Ven 26000),
-                                    // stylised — a real F0 supergiant would swallow the whole system
+        this.SUN_RADIUS = 12000;    // Canopus model radius: larger than the inner planets (2400-6000),
+                                    // small enough to leave their orbits clear; stylised
         this.eclipse = 1;           // fraction of the sun visible at the rider (1 = clear)
 
         this.sun = new THREE.DirectionalLight(0xffe8c0, 1.0);
@@ -468,10 +468,10 @@ class Sky {
         // Kepler's third law around the giant, tied to Dune's own orbit
         const KEPLER_K = this.ORBIT_K;
         const mdefs = [
-            { r: 2400, orb: 32000, col: 0xd8c8a8 },   // moons are Dune-sized
-            { r: 2000, orb: 38000, col: 0xb8a890 },
-            { r: 2600, orb: 44000, col: 0xc8b090 },
-            { r: 1900, orb: 50000, col: 0xa89878 },
+            { name: 'Вен-I',   r: 2400, orb: 32000, col: 0xd8c8a8 },   // moons are Dune-sized
+            { name: 'Вен-II',  r: 2000, orb: 38000, col: 0xb8a890 },
+            { name: 'Вен-III', r: 2600, orb: 44000, col: 0xc8b090 },
+            { name: 'Вен-IV',  r: 1900, orb: 50000, col: 0xa89878 },
         ];
         // canvas texture for a moon: base colour, noise mottling and a set of
         // meteor craters (dark bowl + light rim)
@@ -521,7 +521,8 @@ class Sky {
                                                 fog: false }));
             moon.frustumCulled = false;
             this.moonPlane.add(moon);
-            this.moons.push({ mesh: moon, orb: d.orb, sp: KEPLER_K / Math.pow(d.orb, 1.5),
+            this.moons.push({ name: d.name, mesh: moon, orb: d.orb, r: d.r,
+                              sp: KEPLER_K / Math.pow(d.orb, 1.5),
                               ang: Math.random() * 6.28 });
         }
         // ring plane basis in world space (planet orbits inside this plane)
@@ -682,16 +683,16 @@ class Sky {
         const scene = this.scene;
         // The Sun as a visible object: bright sphere + additive radial glow
         this.sunObj = new THREE.Mesh(new THREE.SphereGeometry(this.SUN_RADIUS * this.SKY_SCALE, 16, 12),
-            new THREE.MeshBasicMaterial({ color: 0xfff0b0, fog: false }));
+            new THREE.MeshBasicMaterial({ color: 0xfff8e2, fog: false }));
         this.sunObj.frustumCulled = false;
         scene.add(this.sunObj);
         const gc = document.createElement('canvas');
         gc.width = gc.height = 64;
         const g2 = gc.getContext('2d');
         const grad = g2.createRadialGradient(32, 32, 0, 32, 32, 32);
-        grad.addColorStop(0.0, 'rgba(255,246,205,1)');
-        grad.addColorStop(0.22, 'rgba(255,214,120,0.75)');
-        grad.addColorStop(0.55, 'rgba(255,150,50,0.20)');
+        grad.addColorStop(0.0, 'rgba(255,252,235,1)');
+        grad.addColorStop(0.22, 'rgba(255,236,180,0.72)');
+        grad.addColorStop(0.55, 'rgba(255,190,90,0.20)');
         grad.addColorStop(1.0, 'rgba(255,120,30,0)');
         g2.fillStyle = grad;
         g2.fillRect(0, 0, 64, 64);
@@ -710,11 +711,11 @@ class Sky {
         // (4, small gas giant), Вен (5, the huge gas giant rendered by
         // _buildGiant at GS_ORBIT), Ревона (6, icy edge).
         const pdefs = [
-            { name: 'Себан',    a: 28000,  r: 2400, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
-            { name: 'Менарис',  a: 42000,  r: 2700, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
-            { name: 'Экстарис', a: 54000,  r: 6000, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
+            { name: 'Себан',    a: 42000,  r: 2400, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
+            { name: 'Менарис',  a: 63000,  r: 2700, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
+            { name: 'Экстарис', a: 81000,  r: 6000, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
             { name: 'Вен',      a: this.GS_ORBIT, r: this.GIANT_R, giant: true },
-            { name: 'Ревона',   a: 245000, r: 1800, colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
+            { name: 'Ревона',   a: 367500, r: 1800, colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
         ];
         this.planets = [];
         for (const d of pdefs) {

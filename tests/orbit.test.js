@@ -148,6 +148,17 @@ for (const p of sunPlanets) {
 }
 ok('Kepler around the sun (one mu)', kepErr < 1e-9, 'relErr=' + kepErr.toExponential(2));
 
+// every planet orbit must stay OUTSIDE the star's body (no planet inside Canopus)
+let starClear = true, starMin = 1e9;
+for (const p of sunPlanets) {
+    const g = p.a - (p.giant ? sky.GIANT_R : p.r) - sky.SUN_RADIUS;
+    if (g < starMin) starMin = g;
+    if (g < CLEAR) starClear = false;
+}
+ok('planet orbits outside Canopus', starClear, 'min gap=' + starMin.toFixed(0) + 'm');
+ok('Canopus larger than inner planets', sunPlanets.filter(p => !p.giant).every(p => p.r < sky.SUN_RADIUS),
+   'sunR=' + sky.SUN_RADIUS + ', planets=' + sunPlanets.filter(p => !p.giant).map(p => p.r).join('/'));
+
 // planets must clear Dune's BODY too, not just its centre path
 let pBodyOk = true, pBodyMin = 1e9;
 for (const p of sunPlanets) {
