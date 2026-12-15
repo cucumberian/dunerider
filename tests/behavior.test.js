@@ -438,5 +438,21 @@ console.log('== bike behaviour audit ==');
        'first=' + first + ' held=' + held + ' again=' + again);
 }
 
+// 14. jump (F) is a proper bunny-hop: real height / airtime, not a twitch
+{
+    const b = newBike();
+    b.update(dt, IN({ hop: true }), weather, null);
+    let maxClear = 0, airFrames = 0, sawAir = false;
+    for (let i = 0; i < 200; i++) {
+        b.update(dt, IN({}), weather, null);
+        maxClear = Math.max(maxClear, altOf(b));
+        if (b.air) { airFrames++; sawAir = true; }
+        if (sawAir && !b.air) break;
+    }
+    ok('jump is a proper bunny-hop',
+       maxClear > 1.5 && airFrames * dt > 0.9,
+       'height=' + maxClear.toFixed(2) + ' m, air=' + (airFrames * dt).toFixed(2) + ' s');
+}
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);

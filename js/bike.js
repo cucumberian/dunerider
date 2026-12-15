@@ -1201,9 +1201,14 @@ class Bike {
                     else this.vel.addScaledVector(vt, -Math.min(vs, (CFG.G + 2.5) * h) / vs);
                 }
             }
-            // hop
+            // hop: a real bunny-hop pop, not a tiny twitch. Rider extends
+            // legs / unloads the suspension: stronger at speed, with a slight
+            // nose-up kick so the bike jumps like a dirt bike (not a vertical
+            // elevator). Still one impulse per F press (edge-detected input).
             if (input.hop && this.groundTime > 0) {
-                this.vel.addScaledVector(this.up, 4.4);
+                const hspd = this.vel.length();
+                this.vel.addScaledVector(this.up, 5.8 + Math.min(1.4, hspd * 0.03));
+                this.pitchRate += 0.9;
                 this.groundTime = 0;
                 input.hop = false;
             }
