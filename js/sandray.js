@@ -142,8 +142,10 @@
         let zc = lerp(zcBody, zcWing, wingFade);
         zc = lerp(zc, zcTail, smooth(-1.30, -1.80, y));
         zc += hornDz;
-        const finH = finHeightAt(x, y);
-        return { T, zc, topZ: zc + T * 1.06 + finH, botZ: zc - T * 0.94 };
+        // dorsal fin is a separate clean blade (see buildGeometry), not part
+        // of the height-field grid: sampling a thin blade through the radial
+        // rings produced sawtooth slivers along the whole back.
+        return { T, zc, topZ: zc + T * 1.06, botZ: zc - T * 0.94 };
     }
     const topZAt = (x, y) => surfaceFields(x, y).topZ;
     const botZAt = (x, y) => surfaceFields(x, y).botZ;
@@ -162,10 +164,10 @@
 
         // angular stations: coarse uniform ring + denser front/tail wedges
         const TAILLOW = -Math.PI / 2, FRONT = Math.PI / 2;
-        const tailOffsets = [-0.14, -0.08, -0.035, 0, 0.035, 0.08, 0.14];
-        const frontOffsets = [-0.26, -0.20, -0.15, -0.11, -0.07, -0.03, 0.03, 0.07, 0.11, 0.15, 0.20, 0.26];
+        const tailOffsets = [-0.055, 0, 0.055];
+        const frontOffsets = [-0.24, -0.17, -0.11, -0.05, 0.05, 0.11, 0.17, 0.24];
         const angles = [];
-        const NA_U = 30;
+        const NA_U = 24;
         for (let i = 0; i < NA_U; i++) {
             let a = -Math.PI + i * 2 * Math.PI / NA_U;
             let d = a - TAILLOW; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
@@ -177,9 +179,10 @@
         for (const o of tailOffsets) angles.push(TAILLOW + o);
         for (const o of frontOffsets) angles.push(FRONT + o);
         angles.sort((a, b) => a - b);
-        const NA = angles.length, NR = 14;
+        const NA = angles.length, NR = 10;
         const RHOS = [];
-        for (let k = 1; k <= NR; k++) RHOS.push(Math.pow(k / NR, 1.5));
+        // start at rho=0.055 so the centre fan is not a cloud of tiny slivers
+        for (let k = 1; k <= NR; k++) RHOS.push(0.055 + 0.945 * Math.pow(k / NR, 1.35));
         const ANG_PTS = angles.map(a => rayOutline(a));
 
         const cellMat = (cx, cy, isTop) => {
@@ -190,7 +193,6 @@
                 const vraw = (cy - yl) / Math.max(0.05, yt - yl);
                 if (vraw > 0.81 || (ax > 4.15 && cy < -0.35)) return 2;
             }
-            if (isTop && finHeightAt(cx, cy) > 0.045) return 2;
             return isTop ? 0 : 1;
         };
 
@@ -227,6 +229,27 @@
             addFace([tb0, bb0, bb1, tb1], cellMat(pcx, pcy, true));
         }
 
+        // dorsal fin: clean thin blade laid on the back along the centreline
+        // (two sides, a ridge and a base buried slightly into the skin)
+        {
+            const FIN_N = 8;
+            const fL = [], fR = [], fT = [];
+            for (let i = 0; i <= FIN_N; i++) {
+                const y = lerp(FIN_YA, FIN_YB, i / FIN_N);
+                const t2 = clamp((FIN_YA - y) / (FIN_YA - FIN_YB), 0, 1);
+                const skin = surfaceFields(0, y).topZ;
+                const h = finHeightAt(0, y);
+                const w = 0.028 + 0.016 * t2;
+                fL.push(addVert([-w, y, skin - 0.02]));
+                fR.push(addVert([w, y, skin - 0.02]));
+                fT.push(addVert([0, y, skin + h]));
+            }
+            for (let i = 0; i < FIN_N; i++) {
+                addFace([fL[i], fL[i + 1], fT[i + 1], fT[i]], 2);
+                addFace([fR[i], fT[i], fT[i + 1], fR[i + 1]], 2);
+            }
+        }
+
         // one ragged membrane growth per wing, only near the tail
         {
             const cand = [];
@@ -256,7 +279,7 @@
         }
 
         // curved bone spikes
-        function addBoneSpike(base, dir, height, radius, bend, segs = 4, sides = 5) {
+        function addBoneSpike(base, dir, height, radius, bend, segs = 3, sides = 4) {
             const dl = Math.hypot(dir[0], dir[1], dir[2]) || 1;
             const ux = dir[0] / dl, uy = dir[1] / dl, uz = dir[2] / dl;
             const P = [];
@@ -303,7 +326,7 @@
             const ys = [1.68, 1.30, 0.92, 0.54], hs = [0.34, 0.48, 0.40, 0.27], rs = [0.078, 0.098, 0.088, 0.068];
             for (let i = 0; i < 4; i++) {
                 const y = ys[i];
-                addBoneSpike([0, y, topZAt(0, y) - 0.045], [0, -0.22, 1], hs[i], rs[i], [0, -0.58 * hs[i], 0.035 * hs[i]], 4, 5);
+                addBoneSpike([0, y, topZAt(0, y) - 0.045], [0, -0.22, 1], hs[i], rs[i], [0, -0.58 * hs[i], 0.035 * hs[i]], 3, 4);
             }
         }
         // 3 tail thorns in the first third behind the fin
@@ -311,7 +334,7 @@
             const ts = [0.11, 0.21, 0.31], hs = [0.32, 0.26, 0.20], rs = [0.072, 0.062, 0.052];
             for (let i = 0; i < 3; i++) {
                 const t = ts[i], p = tailPos(t), r = 0.18 * Math.pow(1 - t, 0.82) + 0.018;
-                addBoneSpike([p[0], p[1], p[2] + r * 0.78], [0, -0.78, 0.63], hs[i], rs[i], [0, -0.36 * hs[i], -0.04 * hs[i]], 4, 5);
+                addBoneSpike([p[0], p[1], p[2] + r * 0.78], [0, -0.78, 0.63], hs[i], rs[i], [0, -0.36 * hs[i], -0.04 * hs[i]], 3, 4);
             }
         }
 
