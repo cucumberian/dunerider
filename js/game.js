@@ -11,7 +11,6 @@ class Game {
         this.cineAng = 0;
         this.camDist = 5.6;
         this.camHeight = 2.6;
-        this.freeCam = { pos: new THREE.Vector3(), yaw: 0, pitch: -0.2 };
         // free-look rig: hold V (or the right mouse button) and move the mouse
         // to orbit the view around the bike without touching the controls
         this.lookYaw = 0; this.lookPitch = 0; this._rmb = false;
@@ -22,15 +21,6 @@ class Game {
         this.lookSelf = false;
         this._lookTmp = new THREE.Vector3(); this._lookTmp2 = new THREE.Vector3();
         this._lookAxis = new THREE.Vector3(); this._lookRel = new THREE.Vector3();
-        // free camera frame (relative to the planet surface, not world axes)
-        this._freeUp = new THREE.Vector3(); this._freeRef = new THREE.Vector3();
-        this._freeRight = new THREE.Vector3(); this._freeDir = new THREE.Vector3();
-        this._freeH = new THREE.Vector3();
-        // camera lock (tripod): hold Z to freeze the camera where it is and aim
-        // it with the mouse while the bike rides away
-        this._lockOn = false;
-        this._lockPos = new THREE.Vector3();
-        this._lockUp = new THREE.Vector3();
         this._lookFwd = new THREE.Vector3();
         this._mp = new THREE.Vector3(); this._mh = new THREE.Vector3(); this._mr = new THREE.Vector3();
         this._mu = new THREE.Vector3(); this._md = new THREE.Vector3();
@@ -104,41 +94,13 @@ class Game {
     }
 
     _setCamMode(m) {
-        if (m === 3 && this.cameraMode !== 3) this._freePrev = this.cameraMode;
         this.cameraMode = m;
-        if (m === 4) {
-            this.freeCam.pos.copy(this.camera.position);
-            // express the current view in the local surface frame
-            const upR = this._freeUp.copy(this.freeCam.pos).normalize();
-            const dir = this.camera.getWorldDirection(this._freeDir);
-            const dp = THREE.MathUtils.clamp(dir.dot(upR), -1, 1);
-            this.freeCam.pitch = Math.asin(dp);
-            const hd = this._freeH.copy(dir).addScaledVector(upR, -dp);
-            const hdR = this.bike ? this.bike.fwdFlat(this._freeRef) : this._freeRef.copy(hd);
-            hdR.addScaledVector(upR, -hdR.dot(upR)).normalize();
-            const right = this._freeRight.crossVectors(hdR, upR).normalize();
-            this.freeCam.yaw = hd.lengthSq() > 1e-6 ? Math.atan2(hd.dot(right), hd.dot(hdR)) : 0;
-            const c = document.getElementById('scene');
-            if (c && c.requestPointerLock) c.requestPointerLock();
-        } else if (document.exitPointerLock) {
-            document.exitPointerLock();
-        }
     }
 
     _bindMouse() {
-        document.addEventListener('pointerlockchange', () => {
-            this._locked = document.pointerLockElement === document.getElementById('scene');
-        });
         document.addEventListener('mousemove', (e) => {
-            if (this.cameraMode === 3) {
-                if (!this._locked) return;
-                this.freeCam.yaw -= e.movementX * 0.0022;
-                this.freeCam.pitch = THREE.MathUtils.clamp(
-                    this.freeCam.pitch - e.movementY * 0.0022, -1.45, 1.45);
-                return;
-            }
             // hold V or the right mouse button to look around
-            if (!(this.keys.look || this._rmb || this.lookMode || this.keys.camLock)) return;
+            if (!(this.keys.look || this._rmb || this.lookMode)) return;
             this.lookYaw -= e.movementX * 0.005;
             // orbiting the bike allows steep down/up angles now; rotating in
             // place around the camera's own axis uses a symmetric full range
@@ -151,7 +113,7 @@ class Game {
         });
         document.addEventListener('mouseup', (e) => { if (e.button === 2) this._rmb = false; });
         document.addEventListener('contextmenu', (e) => {
-            if (this._rmb || this.cameraMode === 3) e.preventDefault();
+            if (this._rmb) e.preventDefault();
         });
         document.addEventListener('wheel', (e) => {
             // mouse wheel zooms the follow camera
@@ -236,8 +198,8 @@ class Game {
             KeyA: 'left', ArrowLeft: 'left',
             KeyD: 'right', ArrowRight: 'right',
             ShiftLeft: 'boost', ShiftRight: 'boost', CapsLock: 'leanBack', Space: 'leanFwd', KeyF: 'hop', KeyR: 'reset',
-            KeyC: 'cam', KeyT: 'camNear', KeyY: 'camFar', KeyU: 'camLow', KeyI: 'camHigh',
-            KeyV: 'look', KeyX: 'lookToggle', KeyG: 'freeCam', KeyZ: 'camLock', KeyB: 'lookPivot',
+            KeyC: 'cam',
+            KeyV: 'look', KeyX: 'lookToggle', KeyB: 'lookPivot',
         };
         window.addEventListener('keydown', (e) => {
             if (e.code === 'Escape') {
@@ -268,10 +230,6 @@ class Game {
                 this.lookSelf = !this.lookSelf;
                 this.lookYaw = 0; this.lookPitch = 0;
                 this._popup(this.lookSelf ? 'ОБЗОР: ВОКРУГ СЕБЯ' : 'ОБЗОР: ВОКРУГ БАЙКА');
-            }
-            // G toggles the observational free camera
-            if (e.code === 'KeyG' && this.keys.freeCam) {
-                this._setCamMode(this.cameraMode === 3 ? (this._freePrev || 0) : 3);
             }
             if (e.code === 'KeyT') this.camDist = Math.max(3, this.camDist - 0.8);
             if (e.code === 'KeyY') this.camDist = Math.min(16, this.camDist + 0.8);
@@ -304,11 +262,6 @@ class Game {
 
     _readInput() {
         const i = this.input, K = this.keys;
-        if (this.cameraMode === 3) {
-            // free camera: purely observational, does not touch the bike
-            i.throttle = 0; i.brake = 0; i.steer = 0; i.lean = 0; i.hop = false; i.boost = 0;
-            return;
-        }
         i.throttle = K.throttle ? 1 : 0;
         i.brake = K.brake ? 1 : 0;
         i.boost = K.boost ? 1 : 0;
@@ -384,42 +337,7 @@ class Game {
         const riderPos = this._camRider || (this._camRider = new THREE.Vector3());
         riderPos.copy(b.pos).add(camFox);
 
-        if (this.cameraMode === 3) {
-            // Free fly camera in a LOCAL frame: yaw is measured around the
-            // radial under the camera, pitch above that horizon, and "forward"
-            // starts as the rider's heading. With world axes the controls became
-            // nonsense as soon as you flew anywhere else on the sphere.
-            const f = this.freeCam, K = this.keys;
-            const upR = this._freeUp.copy(f.pos).normalize();
-            const hdR = b.fwdFlat(this._freeRef);
-            hdR.addScaledVector(upR, -hdR.dot(upR));
-            if (hdR.lengthSq() < 1e-5) hdR.copy(this._freeRight.set(1, 0, 0)).addScaledVector(upR, -upR.x);
-            hdR.normalize();
-            const right = this._freeRight.crossVectors(hdR, upR).normalize();
-            const cp = Math.cos(f.pitch), sp = Math.sin(f.pitch);
-            const dir = this._freeDir.copy(hdR).multiplyScalar(cp * Math.cos(f.yaw))
-                .addScaledVector(right, cp * Math.sin(f.yaw))
-                .addScaledVector(upR, sp).normalize();
-            const spd2 = (K.throttle ? 42 : 14) * dt * (K.brake ? 2.4 : 1);
-            if (K.throttle) f.pos.addScaledVector(dir, spd2);
-            if (K.brake) f.pos.addScaledVector(dir, -spd2);
-            if (K.right) f.pos.addScaledVector(right, spd2);
-            if (K.left) f.pos.addScaledVector(right, -spd2);
-            if (K.camHigh) f.pos.addScaledVector(upR, spd2);
-            if (K.camLow) f.pos.addScaledVector(upR, -spd2);
-            this.camera.position.copy(f.pos);
-            this.camera.up.copy(upR);
-            look.copy(f.pos).addScaledVector(dir, 10);
-            this.camera.lookAt(look);
-            return;
-        }
-        if (this.cameraMode === 3) {
-            // wheel-spoke view: tight over-the-shoulder cam
-            want.copy(b.pos).addScaledVector(hd, -0.6).addScaledVector(up, 1.5);
-            look.copy(b.pos).addScaledVector(hd, 12).addScaledVector(up, 1.0);
-            this.camPos.lerp(want, 1 - Math.exp(-dt * 10));
-            this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
-        } else if (this.cameraMode === 2) {
+        if (this.cameraMode === 2) {
             // cinematic: slow orbit around the rider (axis = local up)
             this.cineAng += dt * 0.14;
             const t1 = new THREE.Vector3(1, 0, 0).cross(up).normalize();
@@ -448,19 +366,7 @@ class Game {
         // Hold V (or the right mouse button) and move the mouse: the whole rig
         // orbits the bike, so you can check the terrain, look at the giant or
         // frame a jump without steering the bike. Release and it glides back.
-        // ---- camera lock: the rig freezes in place ----------------------
-        const lockHeld = !!this.keys.camLock;
-        if (lockHeld && !this._lockOn) {
-            this._lockOn = true;
-            this._lockPos.copy(this.camPos);
-            this._lockUp.copy(this.camPos).normalize();
-            this.lookYaw = 0; this.lookPitch = 0;
-        }
-        if (!lockHeld && this._lockOn) {
-            this._lockOn = false;
-            this.camPos.copy(this._lockPos);   // let the follow rig glide back
-        }
-        const held = !!(this.keys.look || this._rmb || lockHeld || this.lookMode);
+        const held = !!(this.keys.look || this._rmb || this.lookMode);
         if (!held) {
             const k = Math.exp(-dt * 3.2);
             this.lookYaw *= k; this.lookPitch *= k;
@@ -469,16 +375,7 @@ class Game {
         }
         const cp = this._lookTmp.copy(this.camPos);
         const cl = this._lookTmp2.copy(this.camLook);
-        if (this._lockOn) {
-            // tripod: position fixed, the aim follows the bike + mouse offsets
-            cp.copy(this._lockPos).lerp(this._lockPos, 1);
-            const toB = this._lookRel.copy(b.pos).sub(cp);
-            const dist = Math.max(8, toB.length());
-            toB.normalize().applyAxisAngle(this._lockUp, this.lookYaw);
-            const rightAxL = this._lookAxis.crossVectors(this._lockUp, toB).normalize();
-            toB.applyAxisAngle(rightAxL, this.lookPitch);
-            cl.copy(cp).addScaledVector(toB, dist);
-        } else if (this.lookYaw !== 0 || this.lookPitch !== 0) {
+        if (this.lookYaw !== 0 || this.lookPitch !== 0) {
             if (this.lookSelf) {
                 // rotate the camera around its OWN axis: its position stays
                 // where the chase rig put it, only the aim turns — yaw about
@@ -512,11 +409,9 @@ class Game {
         if (sh > 0.001) {
             this.camera.position.addScaledVector(up, (Math.random() - 0.5) * sh);
         }
-        // Camera up: chase/cinematic rigs follow the bike's lean (rider
-        // hang-off included); only the free-fly camera stays radial-upright.
-        // Must be set BEFORE lookAt.
-        if (this.cameraMode === 3) this.camera.up.copy(this.camera.position).normalize();
-        else this.camera.up.copy(camUp);
+        // Camera up: chase/cinematic rigs follow the bike's lean
+        // (rider hang-off included). Must be set BEFORE lookAt.
+        this.camera.up.copy(camUp);
         this.camera.lookAt(cl);
     }
 
