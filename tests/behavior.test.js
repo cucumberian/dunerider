@@ -390,5 +390,34 @@ console.log('== bike behaviour audit ==');
        'moved=' + b.pos.distanceTo(p0).toFixed(2) + ' m v=' + b.vel.length().toFixed(2));
 }
 
+// 12. airborne inside a cave: no spontaneous rotation toward the nearest wall
+//     / ceiling normal (SDF normal pointing opposite to up must be ignored)
+{
+    const b = newBike();
+    const up0 = b.pos.clone().normalize();
+    const side = new THREE.Vector3(1, 0, 0).cross(up0).normalize();
+    b.place(planet.spawnDir, spawnHeading());
+    b.up.copy(up0);
+    b.vel.copy(side).multiplyScalar(8);
+    b.pos.addScaledVector(up0, 30);
+    b.groundTime = 0; b.air = true; b.airTime = 0.5; b._noCrash = 99;
+    // fake cave: huge air everywhere, normal pointing "down" (like a ceiling)
+    const fake = {
+        query(p, out) {
+            out = out || {};
+            out.air = 50; out.nx = -up0.x; out.ny = -up0.y; out.nz = -up0.z;
+            out.cx = p.x; out.cy = p.y; out.cz = p.z;
+            return out;
+        }
+    };
+    const oldCaves = planet.caves;
+    planet.caves = fake;
+    for (let i = 0; i < 40; i++) b.update(dt, IN({}), weather, null);
+    planet.caves = oldCaves;
+    ok('airborne in a cave does not flip toward the ceiling normal',
+       b.up.dot(up0) > 0.98,
+       'up·up0=' + b.up.dot(up0).toFixed(3));
+}
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);

@@ -639,18 +639,23 @@ class Bike {
         // onto a unit vector is 1.2 RADIANS (~3.1 km of arc), which had inflated
         // every slope ~1300x.
         if (inCave) {
-            // inside a tunnel the chassis up follows the wall normal: average
-            // of wheel contacts, else the inward SDF normal at the chassis.
-            // In a loop this rotates the whole bike through 360 deg.
-            if (contacts > 0 && this._caveN.lengthSq() > 1e-6) T.n.copy(this._caveN).normalize();
-            else {
-                caves.query(this.pos, this._cq);
-                T.n.set(this._cq.nx, this._cq.ny, this._cq.nz);
-                if (T.n.lengthSq() < 1e-8) T.n.copy(this.up);
+            // Inside a tunnel the chassis up follows the wall normal ONLY
+            // while a wheel actually touches it, and only if that normal does
+            // not oppose the current up. Earlier, in mid-air the bike snapped
+            // its up to the nearest SDF wall — near the ceiling that normal
+            // points down, so it spontaneously flipped upside-down "toward
+            // the ceiling" and steered around. In flight the attitude is the
+            // rider's/ballistic; no wall normal is imposed.
+            let alignN = false;
+            if (contacts > 0 && this._caveN.lengthSq() > 1e-6) {
+                T.n.copy(this._caveN).normalize();
+                if (T.n.dot(this.up) > 0.15) alignN = true;
             }
-            this._upT = this._upT || new THREE.Vector3().copy(this.up);
-            this._upT.lerp(T.n, Math.min(1, 14 * h)).normalize();
-            this.up.lerp(this._upT, Math.min(1, 16 * h)).normalize();
+            if (alignN) {
+                this._upT = this._upT || new THREE.Vector3().copy(this.up);
+                this._upT.lerp(T.n, Math.min(1, 14 * h)).normalize();
+                this.up.lerp(this._upT, Math.min(1, 16 * h)).normalize();
+            }
             this._slopeF += (0 - this._slopeF) * Math.min(1, 8 * h);
             this._slopeR += (0 - this._slopeR) * Math.min(1, 8 * h);
         } else if (anyContact && !this.crashed) {
