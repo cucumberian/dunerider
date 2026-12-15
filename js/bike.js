@@ -720,9 +720,15 @@ class Bike {
 
             // steering
             const speed = this.vel.length();
-            const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
-            const steerAuth = anyContact ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 0.35;
-            let targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
+            // In the air there is no tyre to limit the heading: the rider can
+            // yaw the bike around the vertical freely, independent of speed.
+            // Only on the ground do speed/7, steerAuth and the friction limit
+            // apply.
+            const dirF = anyContact ? (this.vel.dot(fwdFlat) >= 0 ? 1 : -1) : 1;
+            const speedAuth = anyContact ? Math.min(1, speed / 7) : 1;
+            const steerAuth = anyContact
+                ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 1;
+            let targetYawRate = -input.steer * 2.1 * speedAuth * steerAuth * dirF /
                 (1 + speed * 0.015);
             // tyres can only supply mu*N of lateral force: the corner radius
             // at speed is limited by a_lat = v * yawRate <= mu*g. Excess
@@ -731,7 +737,8 @@ class Bike {
                 const maxYaw = aMaxLat / Math.max(6, Math.abs(vFwdNow));
                 targetYawRate = THREE.MathUtils.clamp(targetYawRate, -maxYaw, maxYaw);
             }
-            this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
+            const yawK = anyContact ? 6 : 10;
+            this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, yawK * h);
             this.heading.applyAxisAngle(this.up, this.yawRate * h);
             // keep the heading in the tangent plane of the up axis
             this.heading.addScaledVector(this.up, -this.heading.dot(this.up)).normalize();
