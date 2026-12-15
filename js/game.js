@@ -268,8 +268,13 @@ class Game {
         i.boost = K.boost ? 1 : 0;
         i.steer = (K.right ? 1 : 0) - (K.left ? 1 : 0);   // +1 = right
         const airborne = !this.bike.contacts[0] && !this.bike.contacts[1];
-        // Space: hop on the ground, forward-flip in the air
+        // Space: weight forward (front-flip in the air); F: jump.
         i.lean = (K.leanBack ? 1 : 0) - ((K.leanFwd && airborne) ? 1 : 0);
+        // Edge-detect F so one press = one hop (holding F must not auto-hop
+        // again on every landing).
+        const hopNow = !!K.hop;
+        i.hop = hopNow && !this._hopPrev;
+        this._hopPrev = hopNow;
         this.bike.setSteerVis(i.steer);
     }
 

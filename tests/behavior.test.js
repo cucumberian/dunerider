@@ -419,5 +419,24 @@ console.log('== bike behaviour audit ==');
        'up·up0=' + b.up.dot(up0).toFixed(3));
 }
 
+// 13. F (hop) actually reaches the bike input, once per press (no auto-repeat)
+{
+    vm.runInThisContext(fs.readFileSync(ROOT + '/js/game.js', 'utf8'), { filename: 'game.js' });
+    const g = Object.create(Game.prototype);
+    g.input = { throttle: 0, brake: 0, steer: 0, lean: 0, hop: false, boost: 0 };
+    g.keys = { hop: true };
+    g.bike = { contacts: [true, true], setSteerVis: () => {} };
+    g._readInput();
+    const first = g.input.hop;
+    g._readInput();
+    const held = g.input.hop;
+    g.keys.hop = false; g._readInput();
+    g.keys.hop = true; g._readInput();
+    const again = g.input.hop;
+    ok('F key triggers a hop exactly once per press',
+       first === true && held === false && again === true,
+       'first=' + first + ' held=' + held + ' again=' + again);
+}
+
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);
