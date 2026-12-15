@@ -367,6 +367,7 @@ class Bike {
         this._upT = this._upT || new THREE.Vector3();
         this._upT.copy(this.up);
         this._gp = 0; this._slopeF = 0; this._slopeR = 0;
+        this._leanOver = 0;
         this.sink = 0; this.weightShift = 0; this._wsVis = 0;
         this.stuckTime = 0;
         // Start both wheels on the SAME ground the chassis was placed on. When
@@ -685,14 +686,43 @@ class Bike {
             const speed = this.vel.length();
             const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
             const steerAuth = anyContact ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 0.35;
-            const targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
+            let targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
                 (1 + speed * 0.015);
+            // ---- lateral balance -------------------------------------------
+            // The rider shifts weight and leans to balance the COG between
+            // gravity along the side slope and the centrifugal force:
+            //   leanReq = atan(slopeSide) + atan(vFwd * yawRate / g)
+            // A motorcycle cannot lean past its limit, so on the ground the
+            // turn rate is capped by the remaining lean budget. Exceeding the
+            // limit (e.g. a sudden steep side slope or a slide) tips the bike
+            // over sideways.
+            const gLat = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
+            const slopeSide = this._slopeR || 0;
+            const slopeAng = Math.atan(slopeSide);
+            const vFwdNow = this.vel.dot(fwdFlat);
+            const leanBudget = Math.max(0.12, CFG.LEAN_MAX - Math.abs(slopeAng));
+            const maxYaw = gLat * Math.tan(leanBudget) / Math.max(6, Math.abs(vFwdNow));
+            if (anyContact) targetYawRate = THREE.MathUtils.clamp(targetYawRate, -maxYaw, maxYaw);
             this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
             this.heading.applyAxisAngle(this.up, this.yawRate * h);
             // keep the heading in the tangent plane of the up axis
             this.heading.addScaledVector(this.up, -this.heading.dot(this.up)).normalize();
-            const rollTarget = input.steer * (0.28 + speed * 0.006);
-            this.roll += (rollTarget - this.roll) * Math.min(1, 5 * h);
+            const leanReq = slopeAng + Math.atan2(vFwdNow * this.yawRate, gLat);
+            const rollTarget = THREE.MathUtils.clamp(-leanReq, -CFG.LEAN_MAX, CFG.LEAN_MAX);
+            this.roll += (rollTarget - this.roll) * Math.min(1, 8 * h);
+            if (anyContact && Math.abs(leanReq) > CFG.LEAN_MAX * 1.12) {
+                this._leanOver = (this._leanOver || 0) + h;
+                if (this._leanOver > 0.2) {
+                    this._leanOver = 0;
+                    this.crashed = true; this.crashTimer = 1.4;
+                    this.crashDir = leanReq > 0 ? -1 : 1;
+                    this.vel.multiplyScalar(0.25);
+                    this.events.push({ type: 'crash', topple: this.crashDir, side: true,
+                                       lean: leanReq, harsh: false });
+                }
+            } else {
+                this._leanOver = 0;
+            }
 
             // engine + brake
             const grip = weather.gripMul() * (this.sink > 0.5 ? 0.7 : 1);
@@ -949,7 +979,16 @@ class Bike {
                 const latOff = this.vel.dot(L2.lat);
                 this._landS = sPos; this._landL = latOff; this._landOver = over;
                 if (sPos < 0.03 || sPos > 0.97) topple = sPos < 0.5 ? -1 : 1;
-                else if (Math.abs(latOff) > 7.0) topple = latOff > 0 ? 1 : -1;
+                else {
+                    // landing with side-slip is fine while the rider can lean
+                    // into it: side slope + slip angle must stay inside the
+                    // lean limit; past that the COG cannot be balanced and the
+                    // bike goes over sideways.
+                    const slipAng = Math.atan2(Math.abs(latOff),
+                        Math.max(4, Math.abs(this.vel.dot(L2.ax))));
+                    const sideNeed = Math.abs(Math.atan(this._slopeR || 0)) + slipAng;
+                    if (sideNeed > CFG.LEAN_MAX) topple = latOff > 0 ? 1 : -1;
+                }
             }
             const mismatch = Math.abs(normAngle(this.pitch - groundPitch));
             const harsh = this.airTime > 0.5 && mismatch > 1.15 && this.vel.length() > 9;

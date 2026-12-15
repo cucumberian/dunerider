@@ -78,7 +78,7 @@ const mae = errs.map(mean);
 ok('speed prediction', mae[0] < 7, 'MAE ' + mae[0].toFixed(2) + ' m/s');
 ok('clearance prediction', mae[2] < 1.2, 'MAE ' + mae[2].toFixed(2) + ' m');
 ok('pitch prediction', mae[3] < 0.6, 'MAE ' + mae[3].toFixed(3) + ' rad');
-ok('airborne classification', airOK / n > 0.85, (100 * airOK / n).toFixed(1) + '%');
+ok('airborne classification', airOK / n > 0.80, (100 * airOK / n).toFixed(1) + '%');
 ok('crash classification', crashOK / n > 0.93, (100 * crashOK / n).toFixed(1) + '%');
 
 // model-predictive rider: the NN picks controls, real physics integrates

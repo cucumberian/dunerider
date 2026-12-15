@@ -27,6 +27,7 @@ const CFG = {
     BRAKE_ACC: 18.0,
     TOP_SPEED: 83,       // engine cutoff, m/s (~300 km/h — the bike is meant to be fast)
     SAND_GRIP: 0.62,     // base traction on soft sand
+    LEAN_MAX: 1.2,       // max lateral lean the rider can hold (rad, ~69 deg)
     LAT_GRIP: 6.5,
     SAND_DRAG: 1.2,      // extra resistance from sinking into sand
 
