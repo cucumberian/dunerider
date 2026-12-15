@@ -515,6 +515,7 @@ class Bike {
         this.springVec.set(0, 0, 0);
         this._caveN.set(0, 0, 0);
         let contacts = 0;
+        let landedThisStep = false;
         for (let i = 0; i < 2; i++) {
             const sgn = i === 0 ? 1 : -1;   // 0=front, 1=rear
             // Wheel offsets follow the PITCHED chassis axis (fwdP) and the
@@ -576,16 +577,29 @@ class Bike {
             this.lens[i] = len;
             const comp = CFG.SUS_REST - len;
             // sticky contact: hysteresis stops flicker on block edges
+            const wasContact = this.contacts[i];
             const contact = comp > 0.002 || (this.contacts[i] && comp > -0.05);
             this.contacts[i] = contact;
             if (contact) {
                 contacts++;
+                // First touch after flight is inelastic on sand: absorb part
+                // of the closing speed (not a rubber ball). Done once per step.
+                if (!wasContact && !landedThisStep) {
+                    landedThisStep = true;
+                    const closing = -this.vel.dot(gn);
+                    if (closing > 0.5) {
+                        const absorb = Math.min(0.45,
+                            closing * 0.03 * (0.6 + this.sink * 1.5));
+                        if (absorb > 0) this.vel.multiplyScalar(1 - absorb);
+                    }
+                }
                 const cv = (this.prevLens[i] - len) / h;
                 let f = CFG.SUS_K * comp + CFG.SUS_C * cv;
-                // cap only for explicit-integration safety: the old 3200 N
-                // ceiling was below the damper force on any real landing
-                // (SUS_C * 8 m/s = 10 kN per wheel), so it clipped the shock
-                // and let the spring throw the bike back up
+                // Rebound damping: when the suspension is EXTENDING (cv<0)
+                // the spring would otherwise return the stored compression
+                // energy and launch the bike like a ball. Sand + damper eat
+                // most of it; static support (cv≈0) still gets full force.
+                if (cv < 0) f *= 0.30;
                 f = THREE.MathUtils.clamp(f, 0, 16000);
                 this.springF += f;
                 // the force acts along THIS wheel's surface normal
