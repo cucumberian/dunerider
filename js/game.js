@@ -346,8 +346,10 @@ class Game {
                 .addScaledVector(t1, Math.sin(this.cineAng) * 13)
                 .addScaledVector(t2, Math.cos(this.cineAng) * 13)
                 .addScaledVector(up, 4.5 + Math.sin(this.cineAng * 0.7) * 1.5);
-            const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.5;
-            if (want.length() < minR) want.setLength(minR);
+            if (!b.inCave) {
+                const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.5;
+                if (want.length() < minR) want.setLength(minR);
+            }
             look.copy(riderPos).addScaledVector(up, 1.2);
             this.camPos.lerp(want, 1 - Math.exp(-dt * 2.2));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 2.2));
@@ -356,8 +358,10 @@ class Game {
             const dist = (this.cameraMode === 1 ? this.camDist + 5.5 : this.camDist) + spd * 0.015;
             const height = (this.cameraMode === 1 ? this.camHeight + 2.0 : this.camHeight) + b.airTime * 0.5;
             want.copy(riderPos).addScaledVector(hd, -dist).addScaledVector(up, height);
-            const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.2;
-            if (want.length() < minR) want.setLength(minR);
+            if (!b.inCave) {
+                const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.2;
+                if (want.length() < minR) want.setLength(minR);
+            }
             this.camPos.lerp(want, 1 - Math.exp(-dt * 5));
             look.copy(riderPos).addScaledVector(hd, 4).addScaledVector(up, 0.5);
             this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
@@ -401,8 +405,19 @@ class Game {
                 cl.applyAxisAngle(rightAx, this.lookPitch);
                 cp.add(b.pos); cl.add(b.pos);
                 // never let the free look put the camera in the sand
-                const minR = this.terrain.radiusAtXYZ(cp.x, cp.y, cp.z) + 1.0;
-                if (cp.length() < minR) cp.setLength(minR);
+                if (!b.inCave) {
+                    const minR = this.terrain.radiusAtXYZ(cp.x, cp.y, cp.z) + 1.0;
+                    if (cp.length() < minR) cp.setLength(minR);
+                }
+            }
+        }
+        if (b.inCave && this.terrain.caves) {
+            // keep the chase camera out of the tunnel walls
+            const qc = this.terrain.caves.query(cp, this._camCQ || (this._camCQ = {}));
+            if (qc.air < 0.8) {
+                cp.x += qc.nx * (0.8 - qc.air);
+                cp.y += qc.ny * (0.8 - qc.air);
+                cp.z += qc.nz * (0.8 - qc.air);
             }
         }
         this.camera.position.copy(cp);
@@ -1293,7 +1308,7 @@ class Game {
             if (this.spice) this.spice.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             if (this.wormSand) this.wormSand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
-            this.bike.setHeadlight(this.sky.nightFactor);
+            this.bike.setHeadlight(Math.max(this.sky.nightFactor, this.bike.inCave ? 1 : 0));
             this._updateCamera(dt);
             this._processEvents();
             this.odometer += this.bike.vel.length() * dt;

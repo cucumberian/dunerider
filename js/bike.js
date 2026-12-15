@@ -34,6 +34,7 @@ class Bike {
         this._instab = 0;                   // accumulated loss-of-balance 0..1
         this._crashHint = 0;                // side to fall to when it gives up
         this._fallTimer = 0;                // seconds spent wobbling above threshold
+        this._landLock = 0;                 // brief reduced auto-balance after touchdown
         this.pitchRate = 0; this.yawRate = 0;
         this.up = new THREE.Vector3(0, 1, 0);
         this.contacts = [false, false];     // front, rear
@@ -55,6 +56,12 @@ class Bike {
         this._tv2 = new THREE.Vector3();
         this._rs1 = new THREE.Vector3();
         this._rs2 = new THREE.Vector3();
+        this._airRad = new THREE.Vector3();
+        this._airVH = new THREE.Vector3();
+        this._airLand = new THREE.Vector3();
+        this._airN = new THREE.Vector3();
+        this._airHd = new THREE.Vector3();
+        this._airSide = new THREE.Vector3();
         this._slopeF = 0;
         this._slopeR = 0;
         this.weightShift = 0;   // rider C.o.G. offset, +1 back / -1 forward
@@ -384,7 +391,7 @@ class Bike {
         this.pitch = 0; this.roll = 0;
         this.lean = 0; this.leanRate = 0; this.riderSide = 0;
         this._impact = 0;
-        this._instab = 0; this._crashHint = 0; this._fallTimer = 0;
+        this._instab = 0; this._crashHint = 0; this._fallTimer = 0; this._landLock = 0;
         this._steerVisSm = 0;
         this.pitchRate = 0; this.yawRate = 0;
         this.crashed = false; this.crashTimer = 0;
@@ -811,6 +818,7 @@ class Bike {
                 this.yawRate = 0; this.weightShift = 0; this._wsVis = 0;
                 this._leanOver = 0; this._impact = 0;
                 this._instab = 0; this._crashHint = 0; this._fallTimer = 0;
+                this._landLock = 0;
                 this.groundTime = 0.3;
                 this._noCrash = 1.0;   // don't re-count the settling touch as a crash
             }
@@ -851,11 +859,11 @@ class Bike {
                 const alt = this.pos.length()
                     - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z)
                     - CFG.WHEEL_R - CFG.SUS_MAX;
-                if (!inCave && alt < 2.2 && this.vel.dot(this.up) < 0) {
+                if (!inCave && alt < 1.2 && this.vel.dot(this.up) < 0) {
                     const miss = normAngle(this._gp - this.pitch);
-                    // only helps when the bike is already nearly level — it must
-                    // never brake a flip that is still in progress
-                    if (Math.abs(miss) < 0.9) this.pitchRate += miss * 2.6 * h;
+                    // very weak assist only when practically level: the rider
+                    // has to prepare the touchdown attitude himself
+                    if (Math.abs(miss) < 0.5) this.pitchRate += miss * 0.4 * h;
                 }
             }
             this.pitch += this.pitchRate * h;
@@ -1028,26 +1036,64 @@ class Bike {
             const wantSide = THREE.MathUtils.clamp(autoShift + manualSide, -1, 1);
             this.riderSide += (wantSide - this.riderSide) * Math.min(1, 12 * h);
             const targetLean = leanEq;
+            if (this._landLock > 0) this._landLock = Math.max(0, this._landLock - h);
             // Low-speed foot dab: a rider puts a boot down / paddles to keep
             // the bike up when nearly stopped. It stiffens the balance and
             // widens the recoverable lean envelope; it does not help at speed.
             const footDown = anyContact && this.vel.length() < 5.0 && !this.crashed;
+            const touching = this._landLock > 0 && !footDown;
             let leanRateAcc;
             if (anyContact) {
-                const K = footDown ? 22.0 : 12.0, C = footDown ? 11.0 : 7.0;
+                // right after touchdown the rider is absorbing the hit, not
+                // magically correcting the roll: auto-balance is much weaker
+                // for a moment, so the attitude prepared in flight matters.
+                const K = footDown ? 22.0 : (touching ? 6.0 : 12.0);
+                const C = footDown ? 11.0 : (touching ? 3.5 : 7.0);
                 // rider weight shift as a real lateral torque about the
                 // contact patch (saturates at the shift limit)
                 const shiftTorque = (gLat / LEAN_H)
                     * (this.riderSide * RIDER_SHIFT_MAX / LEAN_H) * Math.cos(this.lean);
                 leanRateAcc = K * (targetLean - this.lean) - C * this.leanRate + shiftTorque;
             } else {
-                // airborne: no tyre torque, but the rider counterweights and
-                // the bike's gyroscopic roll stability level the lean back to
-                // zero instead of letting it keep falling sideways for the
-                // whole jump. Manual Q/E can still tilt it slightly in flight.
-                this.riderSide += (manualSide - this.riderSide) * Math.min(1, 6 * h);
-                const airTarget = manualSide * 0.25;
-                leanRateAcc = 10.0 * (airTarget - this.lean) - 6.0 * this.leanRate;
+                // In flight the bike does NOT straighten vertically. The
+                // rider prepares the lean for the PREDICTED LANDING POINT:
+                // ballistic time of flight from the velocity vector, point
+                // where the trajectory meets the sphere, and the surface
+                // normal/side slope there. Roll inertia is kept (mild damping),
+                // Q/E adds body shift.
+                this.riderSide += (manualSide - this.riderSide) * Math.min(1, 4 * h);
+                const rAir = this.pos.length();
+                const gAir = CFG.G * (terrain.R / rAir) * (terrain.R / rAir);
+                const radA = this._airRad.copy(this.pos).normalize();
+                const altA = Math.max(0, rAir
+                    - terrain.radiusAtXYZ(this.pos.x, this.pos.y, this.pos.z)
+                    - (CFG.WHEEL_R + CFG.SUS_REST));
+                const vN = this.vel.dot(this.up);            // + up
+                let tAir = (vN + Math.sqrt(Math.max(0, vN * vN + 2 * gAir * altA))) / gAir;
+                tAir = THREE.MathUtils.clamp(tAir, 0.05, 2.5);
+                const vH = this._airVH.copy(this.vel).addScaledVector(radA, -this.vel.dot(radA));
+                const land = this._airLand.copy(radA);
+                const vhLen = vH.length();
+                if (vhLen > 0.1) {
+                    const arc = Math.min(0.6, vhLen * tAir / terrain.R);
+                    land.multiplyScalar(Math.cos(arc))
+                        .addScaledVector(vH, Math.sin(arc) / vhLen).normalize();
+                }
+                terrain.normalAt(land, this._airN);
+                const nL = this._airN;
+                const hdL = this._airHd.copy(this.heading)
+                    .addScaledVector(land, -this.heading.dot(land));
+                hdL.addScaledVector(nL, -hdL.dot(nL));
+                if (hdL.lengthSq() < 1e-6) hdL.copy(this._rs1.set(1, 0, 0).cross(nL));
+                hdL.normalize();
+                const sideL = this._airSide.crossVectors(nL, hdL).normalize();
+                const ndDot = Math.max(0.2, radA.dot(nL));
+                const gradX = radA.x - nL.x * ndDot, gradY = radA.y - nL.y * ndDot,
+                      gradZ = radA.z - nL.z * ndDot;
+                const slopeLand = Math.atan((gradX * sideL.x + gradY * sideL.y
+                    + gradZ * sideL.z) / ndDot);
+                const airTarget = slopeLand + manualSide * 0.35;
+                leanRateAcc = 4.5 * (airTarget - this.lean) - 2.5 * this.leanRate;
             }
             this.leanRate = THREE.MathUtils.clamp(this.leanRate + leanRateAcc * h, -6, 6);
             this.lean += this.leanRate * h;
@@ -1356,6 +1402,7 @@ class Bike {
                     * Math.min(1, 0.55 + (-vnLand) / 10);
                 if (eHarsh > eLand) { eLand = eHarsh; hint = Math.random() < 0.5 ? -1 : 1; }
             }
+            if (this.airTime > 0.25) this._landLock = 0.2;
             if (eLand > 0 && this._noCrash <= 0) {
                 this._instab = Math.max(this._instab, eLand);
                 this._crashHint = hint || this._crashHint;

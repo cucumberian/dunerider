@@ -617,6 +617,22 @@ class Planet {
         this.hMin = isFinite(hMin) ? hMin : 0;
         this.hMax = isFinite(hMax) ? hMax : 0;
         this._buildRocks();
+        // worm-bored caves (optional module: caves.js)
+        if (typeof Caves !== 'undefined' && !this.caves) {
+            this.caves = new Caves(this);
+            this.caves.carveHeights(this);
+            let cMin = Infinity, cMax = -Infinity;
+            for (const H of this.heights) {
+                for (let k = 0; k < H.length; k++) {
+                    const h = H[k];
+                    if (h < cMin) cMin = h;
+                    if (h > cMax) cMax = h;
+                }
+            }
+            this.hMin = isFinite(cMin) ? cMin : this.hMin;
+            this.hMax = isFinite(cMax) ? cMax : this.hMax;
+            this.caves.buildMeshes(this.scene);
+        }
     }
 
     _buildRocks() {
