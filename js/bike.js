@@ -28,6 +28,8 @@ class Bike {
         this.riderSide = 0;                 // -1..1 lateral rider weight shift
         this._impact = 0;                   // hardest ground hit this frame, m/s
         this._impactDir = new THREE.Vector3();
+        this._instab = 0;                   // accumulated loss-of-balance 0..1
+        this._crashHint = 0;                // side to fall to when it gives up
         this.pitchRate = 0; this.yawRate = 0;
         this.up = new THREE.Vector3(0, 1, 0);
         this.contacts = [false, false];     // front, rear
@@ -378,6 +380,7 @@ class Bike {
         this.pitch = 0; this.roll = 0;
         this.lean = 0; this.leanRate = 0; this.riderSide = 0;
         this._impact = 0;
+        this._instab = 0; this._crashHint = 0;
         this._steerVisSm = 0;
         this.pitchRate = 0; this.yawRate = 0;
         this.crashed = false; this.crashTimer = 0;
@@ -727,6 +730,7 @@ class Bike {
                 this.sink = 0; this.air = false; this.airTime = 0;
                 this.yawRate = 0; this.weightShift = 0; this._wsVis = 0;
                 this._leanOver = 0; this._impact = 0;
+                this._instab = 0; this._crashHint = 0;
                 this.groundTime = 0.3;
                 this._noCrash = 1.0;   // don't re-count the settling touch as a crash
             }
@@ -957,25 +961,32 @@ class Bike {
             this.lean += this.leanRate * h;
             this.roll = -this.lean;             // visual convention (roll>0 = -side)
             if (anyContact && !this.crashed) {
-                // beyond what the rider can hold (equilibrium itself or the
-                // actual lean passes the limit) the bike goes down sideways
-                const over = Math.abs(this.lean) > LEAN_TIP
-                    || Math.abs(targetLean) > LEAN_TIP;
-                if (over) {
-                    this._leanOver = (this._leanOver || 0) + h;
-                    if (this._leanOver > 0.5) {
-                        this._leanOver = 0;
-                        this.crashed = true; this.crashTimer = 1.4;
-                        this.crashDir = this.lean > 0 ? -1 : 1;
-                        this.vel.multiplyScalar(0.25);
-                        this.events.push({ type: 'crash', topple: this.crashDir, side: true,
-                                           lean: this.lean, harsh: false });
-                    }
+                // Continuous loss-of-balance instead of a hard threshold:
+                // from 85% of the lean limit upward the instability builds
+                // proportionally; if the rider/centrifugal balance recovers
+                // (lean returns inside the envelope, bike slides/rolls out),
+                // it decays. When the integral reaches 1 the bike goes down.
+                const soft = LEAN_TIP * 0.85, spanL = LEAN_TIP - soft;
+                const eBal = Math.max(0,
+                    (Math.abs(this.lean) - soft) / spanL,
+                    (Math.abs(targetLean) - soft) / spanL);
+                if (eBal > 0) {
+                    this._instab += eBal * 3.0 * h;
+                    this._crashHint = this.lean > 0 ? -1 : 1;
                 } else {
-                    this._leanOver = 0;
+                    this._instab = Math.max(0, this._instab - 1.5 * h);
                 }
-            } else {
-                this._leanOver = 0;
+                if (this._instab >= 1) {
+                    this._instab = 0;
+                    const dir = this._crashHint || (this.lean > 0 ? -1 : 1);
+                    this.crashed = true; this.crashTimer = 1.4;
+                    this.crashDir = dir;
+                    this.vel.multiplyScalar(0.25);
+                    this.events.push({ type: 'crash', topple: dir, side: true,
+                                       lean: this.lean, harsh: false, instab: 1 });
+                }
+            } else if (!anyContact) {
+                this._instab = Math.max(0, this._instab - 0.6 * h);
             }
 
             // storm wind pushes the bike along the local surface (weather.windLocal
@@ -1126,7 +1137,7 @@ class Bike {
             const cog = this._cg.copy(this.pos)
                 .addScaledVector(this.up, this.COG_H)
                 .addScaledVector(fwdP, this.COG_F);
-            let topple = 0;              // != 0 -> which way it goes down
+            let eLand = 0, hint = 0;     // continuous instability impulse
             // Local slope at the actual touchdown points (front vs rear wheel
             // contact radii), not the time-smoothed _gp: grazing a hill along
             // its tangent should use the hill's real slope.
@@ -1158,32 +1169,48 @@ class Bike {
                 sideNeed = Math.abs(Math.atan(this._slopeR || 0))
                     + slipAng + Math.abs(this.lean) * 0.5;
                 this._landS = sPos; this._landL = latOff; this._landOver = over;
-                // Recovery margin: a fall is counted only when the COG really
-                // ends up outside the support (well past a wheel / far beyond
-                // the lean the rider can recover from). A sketchy but roughly
-                // upright touchdown — one you could still catch on two wheels
-                // — must not score as a fall.
-                const LAND_S_MIN = -0.12, LAND_S_MAX = 1.12;
-                const LAND_LEAN_MAX = CFG.LEAN_MAX * 1.35;
+                // Continuous instability impulse from the touchdown: grows
+                // smoothly past soft margins instead of a hard boolean. Mild
+                // excess decays on the next frames (the bike rolls/slides
+                // out, rider catches it); a real loss of support accumulates
+                // past 1 and goes down.
+                const severity = Math.min(1, 0.55 + (-vnLand) / 10);
                 if (glancing) {
-                    // grazing the hill along its tangent: the tyres just skim.
-                    if (Math.abs(over) > 1.4) topple = over > 0 ? 1 : -1;
-                    else if (Math.abs(latOff) > 16) topple = latOff > 0 ? 1 : -1;
+                    const eOver = Math.max(0, (Math.abs(over) - 1.15) / 0.5);
+                    const eSide = Math.max(0, (Math.abs(latOff) - 10) / 8);
+                    eLand = Math.max(eOver, eSide) * 0.75;
+                    hint = eOver >= eSide ? (over > 0 ? 1 : -1) : (latOff > 0 ? 1 : -1);
                 } else {
-                    if (sPos < LAND_S_MIN || sPos > LAND_S_MAX) topple = sPos < 0.5 ? -1 : 1;
-                    else if (sideNeed > LAND_LEAN_MAX) topple = latOff > 0 ? 1 : -1;
+                    // COG distance outside the support [0,1] of the wheelbase
+                    const outFore = Math.max(0, 0.05 - sPos) + Math.max(0, sPos - 0.95);
+                    const eFore = Math.max(0, (outFore - 0.03) / 0.10);
+                    const eSide = Math.max(0, (sideNeed - 1.0) / 0.45);
+                    const eOver = Math.max(0, (Math.abs(over) - 0.9) / 0.6);
+                    eLand = Math.max(eFore, eSide, eOver) * severity;
+                    hint = eFore >= eSide ? (sPos < 0.5 ? -1 : 1) : (latOff > 0 ? 1 : -1);
                 }
             }
             const mismatch = Math.abs(normAngle(this.pitch - gpLand));
             const harsh = !glancing && this.airTime > 0.5
-                && mismatch > 1.5 && this.vel.length() > 9;
-            if (this._noCrash > 0) { topple = 0; }
-            if ((topple !== 0 || harsh) && this._noCrash <= 0) {
+                && mismatch > 1.05 && this.vel.length() > 9;
+            if (harsh) {
+                const eHarsh = Math.min(2, (mismatch - 1.05) / 0.5)
+                    * Math.min(1, 0.55 + (-vnLand) / 10);
+                if (eHarsh > eLand) { eLand = eHarsh; hint = Math.random() < 0.5 ? -1 : 1; }
+            }
+            if (eLand > 0 && this._noCrash <= 0) {
+                this._instab = Math.max(this._instab, eLand);
+                this._crashHint = hint || this._crashHint;
+            }
+            if (this._instab >= 1 && this._noCrash <= 0) {
+                this._instab = 0;
+                const dir = hint || this._crashHint || (Math.random() < 0.5 ? -1 : 1);
                 this.crashed = true; this.crashTimer = 1.4;
-                this.crashDir = topple !== 0 ? Math.sign(topple) : (Math.random() < 0.5 ? -1 : 1);
+                this.crashDir = dir;
                 this.vel.multiplyScalar(0.25);
-                this.events.push({ type: 'crash', topple: topple, sPos: this._landS,
-                                   lat: this._landL, over: this._landOver, harsh: harsh });
+                this.events.push({ type: 'crash', topple: dir, sPos: this._landS,
+                                   lat: this._landL, over: this._landOver, harsh: harsh,
+                                   instab: this._instab });
             } else {
                 if (!this.crashed && this.airTime > 0.3)
                     this.events.push({ type: 'land', airTime: this.airTime, rot: this.rotAcc });
