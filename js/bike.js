@@ -26,6 +26,8 @@ class Bike {
         this.pitch = 0; this.roll = 0;
         this.lean = 0; this.leanRate = 0;   // physical roll about the contact line
         this.riderSide = 0;                 // -1..1 lateral rider weight shift
+        this._impact = 0;                   // hardest ground hit this frame, m/s
+        this._impactDir = new THREE.Vector3();
         this.pitchRate = 0; this.yawRate = 0;
         this.up = new THREE.Vector3(0, 1, 0);
         this.contacts = [false, false];     // front, rear
@@ -373,6 +375,7 @@ class Bike {
             : new THREE.Vector3(1, 0, 0).cross(dir).normalize();
         this.pitch = 0; this.roll = 0;
         this.lean = 0; this.leanRate = 0; this.riderSide = 0;
+        this._impact = 0;
         this._steerVisSm = 0;
         this.pitchRate = 0; this.yawRate = 0;
         this.crashed = false; this.crashTimer = 0;
@@ -957,6 +960,11 @@ class Bike {
                 this.vel.addScaledVector(nG, -vn);
                 const absorb = Math.min(0.55, impact * IMPACT_ABSORB * (0.6 + this.sink * 1.5));
                 if (absorb > 0) this.vel.multiplyScalar(1 - absorb);
+                // remember a hard hit so the sand heightfield itself deforms
+                if (impact > 3) {
+                    this._impact = Math.max(this._impact, impact);
+                    this._impactDir.copy(this.pos).normalize();
+                }
                 // sand friction on the contact: steep faces slide, flat
                 // landings scrub the tangential speed
                 const vn2 = this.vel.dot(nG);
@@ -1110,7 +1118,43 @@ class Bike {
         for (let s = 0; s < sub; s++) this._step(h, input, weather, sandFX);
         this.speedKmh = this.vel.length() * 3.6;
         this._updateMesh(dt);
+        if (this._impact > 3) this._impactDeform(sandFX);
         if (sandFX && !this.crashed) this._wheelFX(dt, input, sandFX);
+    }
+
+    // A hard impact digs a crater with a pushed-up sand collar in the
+    // deformable height field, and throws a burst of sand particles. This is
+    // the "voxel" side of the energy loss: the kinetic energy absorbed by the
+    // hit is visible as displaced sand (chunk meshes rebuild because
+    // deformSand marks them dirty).
+    _impactDeform(sandFX) {
+        const impact = this._impact, d = this._impactDir;
+        this._impact = 0;
+        const terrain = this.terrain;
+        if (!terrain || !terrain.deformSand) return;
+        // radius scales with the terrain cell so the crater is always
+        // sampled by at least one grid corner (coarse LOD included)
+        const cellArc = (terrain.R * Math.PI / 2) / (terrain.N - 1);
+        const r = Math.min(16, Math.max(7, cellArc * 1.45, 3 + impact * 0.3));
+        const depth = Math.min(2.5, (impact - 2) * 0.16) * (0.6 + this.sink * 0.8);
+        const collar = depth * 0.45;
+        terrain.deformSand(d, r, (ox, oy, oz, ang) => {
+            const q = ang / r;
+            if (q < 0.45) return -depth * (1 - (q / 0.45) * (q / 0.45));
+            if (q < 1) return collar * Math.exp(-Math.pow((q - 0.7) / 0.25, 2));
+            return 0;
+        });
+        // also scuff the loose aeolian sand layer
+        terrain.carveXYZ(d.x * this.pos.length(), d.y * this.pos.length(),
+                         d.z * this.pos.length(), Math.min(2.5, impact * 0.12));
+        if (sandFX) {
+            const n = Math.min(42, Math.floor(impact * 3));
+            if (n > 0) {
+                const p = this.pos, up = d;
+                sandFX.burst(p.x, p.y, p.z, up.x, up.y, up.z,
+                    n, Math.min(26, impact * 0.9), 1.2, 1.1);
+            }
+        }
     }
 
     // Sand spray + carved tracks from the REAL wheel-ground contact patches.
