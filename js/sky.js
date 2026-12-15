@@ -374,7 +374,8 @@ class Sky {
         this.DUNE_R = 2600;         // Dune's body radius (matches Planet.R)
         this.SKY_SCALE = 0.04;      // uniform scale of the whole sky (distances AND radii):
                                     // angular sizes and eclipse geometry stay true
-        this.SUN_RADIUS = 1500;     // Canopus physical radius (keeps ~0.5-1.2° from Dune)
+        this.SUN_RADIUS = 28000;    // Canopus model radius: largest body in the system (larger than Ven 26000),
+                                    // stylised — a real F0 supergiant would swallow the whole system
         this.eclipse = 1;           // fraction of the sun visible at the rider (1 = clear)
 
         this.sun = new THREE.DirectionalLight(0xffe8c0, 1.0);
@@ -698,7 +699,7 @@ class Sky {
             map: new THREE.CanvasTexture(gc), blending: THREE.AdditiveBlending,
             transparent: true, depthWrite: false, fog: false,
         }));
-        const glowS = this.SUN_RADIUS * 7 * this.SKY_SCALE;
+        const glowS = this.SUN_RADIUS * 1.9 * this.SKY_SCALE;
         this.sunGlow.scale.set(glowS, glowS, 1);
         this.sunGlow.frustumCulled = false;
         this.sunGlow.renderOrder = -80;
