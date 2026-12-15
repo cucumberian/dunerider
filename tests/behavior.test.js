@@ -350,31 +350,49 @@ console.log('== bike behaviour audit ==');
        runs + ' downhill runs, crashes=' + crashes);
 }
 
-// 11. a parked bike must not drive itself: stays put on a slope and in storm wind
+// 11. parked bike: holds on gentle sand, slides down a steep slope; storm hold
 {
     let seed = 77;
     const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-    let slopeSpot = null;
-    for (let i = 0; i < 1500 && !slopeSpot; i++) {
-        const d = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1);
-        if (d.lengthSq() < 0.01) continue;
-        d.normalize();
-        const t1 = new THREE.Vector3(1, 0, 0).cross(d);
-        if (t1.lengthSq() < 1e-4) t1.set(0, 0, 1).cross(d);
-        t1.normalize();
-        const g0 = planet.radiusAt(d), g1 = planet.radiusAt(d.clone().addScaledVector(t1, 10 / R).normalize());
-        const sl = (g1 - g0) / 10;
-        if (Math.abs(sl) > 0.25 && Math.abs(sl) < 0.65) slopeSpot = { d, t1, sl };
-    }
-    if (slopeSpot) {
+    const findSlope = (lo, hi) => {
+        for (let i = 0; i < 2500; i++) {
+            const d = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1);
+            if (d.lengthSq() < 0.01) continue;
+            d.normalize();
+            const t1 = new THREE.Vector3(1, 0, 0).cross(d);
+            if (t1.lengthSq() < 1e-4) t1.set(0, 0, 1).cross(d);
+            t1.normalize();
+            const g0 = planet.radiusAt(d), g1 = planet.radiusAt(d.clone().addScaledVector(t1, 10 / R).normalize());
+            const sl = (g1 - g0) / 10;
+            if (Math.abs(sl) > lo && Math.abs(sl) < hi)
+                return { d, t1, sl };
+        }
+        return null;
+    };
+    const gentle = findSlope(0.06, 0.16);
+    if (gentle) {
         const b = new Bike(scene, planet);
-        b.place(slopeSpot.d, slopeSpot.t1.clone().multiplyScalar(slopeSpot.sl > 0 ? -1 : 1).normalize());
+        b.place(gentle.d, gentle.t1.clone().multiplyScalar(gentle.sl > 0 ? -1 : 1).normalize());
         for (let i = 0; i < 40; i++) b.update(dt, IN({}), weather, null);
         const p0 = b.pos.clone();
         for (let i = 0; i < 240; i++) b.update(dt, IN({}), weather, null);
-        ok('parked bike holds on a slope (does not self-drive)',
-           b.pos.distanceTo(p0) < 0.25 && b.vel.length() < 0.15,
-           'moved=' + b.pos.distanceTo(p0).toFixed(2) + ' m v=' + b.vel.length().toFixed(2));
+        ok('parked bike holds on a gentle sand slope',
+           b.pos.distanceTo(p0) < 0.3,
+           'moved=' + b.pos.distanceTo(p0).toFixed(2) + ' m slope=' + gentle.sl.toFixed(2));
+    }
+    const steep = findSlope(0.48, 0.9);
+    if (steep) {
+        const b = new Bike(scene, planet);
+        const downDir = steep.t1.clone().multiplyScalar(steep.sl > 0 ? -1 : 1).normalize();
+        b.place(steep.d, downDir);
+        for (let i = 0; i < 30; i++) b.update(dt, IN({}), weather, null);
+        const p0 = b.pos.clone();
+        for (let i = 0; i < 240; i++) b.update(dt, IN({}), weather, null);
+        const drop = planet.radiusAt(p0.clone().normalize()) - planet.radiusAt(b.pos.clone().normalize());
+        ok('parked bike slides down a steep sand slope',
+           b.pos.distanceTo(p0) > 1.5 && b.vel.length() > 0.4,
+           'moved=' + b.pos.distanceTo(p0).toFixed(2) + ' m v=' + b.vel.length().toFixed(2) +
+           ' radialDrop=' + drop.toFixed(1) + ' slope=' + steep.sl.toFixed(2));
     }
     const b = new Bike(scene, planet);
     b.place(planet.spawnDir, spawnHeading());

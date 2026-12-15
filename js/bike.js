@@ -4,7 +4,7 @@ const WORLD_UP = new THREE.Vector3(0, 1, 0);
 // ---- lateral rider/bike balance model --------------------------------------
 const RIDER_SHIFT_MAX = 0.6;    // max lateral rider COG shift, m
 const LEAN_H = 0.7;             // effective bike+rider COG height, m
-const GRIP_MU = 1.5;            // tyre lateral friction coefficient on sand
+const GRIP_MU = 1.05;           // tyre lateral friction coefficient on sand
 const LONG_MU = 1.05;           // longitudinal traction coefficient (sand/dirt)
 const BAL_KP = 1.5, BAL_KD = 0.6;
 const LEAN_TURN_MAX = 1.0;      // max lean-demand from cornering, rad
@@ -827,7 +827,7 @@ class Bike {
             const spdC = this.vel.length();
             if (spdC > 0.01) {
                 const dec = Math.min(spdC,
-                    (4.5 + 2.5 * this.sink + 1.2 * Math.abs(this._slopeF || 0)) * h);
+                    (2.4 + 1.0 * this.sink) * h);
                 this.vel.multiplyScalar((spdC - dec) / spdC);
             }
             // topple onto the side with a little wobble on impact
@@ -1050,7 +1050,12 @@ class Bike {
             const normalAcc = Math.max(0, this.springF) / CFG.MASS;
             const loadF = anyContact ? Math.min(2.0, normalAcc / Math.max(0.1, gLat)) : 0;
             const sandGrip = (!inCave && this.sink > 0.5) ? 0.7 : 1.0;
-            const gripSurf = loadF * (inCave ? 1 : weather.gripMul() * sandGrip);
+            // wheel contact alignment in BOTH planes: rolling lean and pitch
+            // tilt the tyre onto its edge, so only the projected part of the
+            // normal load is usable as grip on slopes.
+            const contactAlign = inCave ? 1
+                : Math.max(0.05, Math.cos(this.lean) * Math.cos(this.pitch));
+            const gripSurf = loadF * (inCave ? 1 : weather.gripMul() * sandGrip * contactAlign);
             const aMaxLat = GRIP_MU * gLat * gripSurf;
 
             // steering
@@ -1444,12 +1449,25 @@ class Bike {
                 }
             }
             if (anyContact && !this._stepOnStruct && !input.throttle && !input.brake && !input.boost && !input.hop) {
-                const vt = T.velH.copy(this.vel)
-                    .addScaledVector(this.up, -this.vel.dot(this.up));
-                const vs = vt.length();
-                if (vs > 1e-4 && vs < 2.5) {
-                    if (vs < 0.4) this.vel.addScaledVector(vt, -1);   // truly stopped
-                    else this.vel.addScaledVector(vt, -Math.min(vs, (CFG.G + 2.5) * h) / vs);
+                // resting sand friction only holds on gentle ground: on a
+                // steeper slope gravity's downhill component exceeds static
+                // friction and the bike slides/rolls down on its own.
+                // Measure the slope directly from the support normal vs the
+                // planet radial (never from contact-gated _slopeF/_slopeR,
+                // which could stay 0 when only one wheel touched).
+                const sn = this._slopeN || (this._slopeN = new THREE.Vector3());
+                this._surfNXYZ(this.pos.x, this.pos.y, this.pos.z, sn, this.pos.length());
+                const invRr = 1 / Math.max(1, this.pos.length());
+                const nd = Math.max(0.05, (sn.x * this.pos.x + sn.y * this.pos.y + sn.z * this.pos.z) * invRr);
+                const slopeMag = Math.sqrt(Math.max(0, 1 - nd * nd)) / nd;
+                if (slopeMag < 0.30) {
+                    const vt = T.velH.copy(this.vel)
+                        .addScaledVector(this.up, -this.vel.dot(this.up));
+                    const vs = vt.length();
+                    if (vs > 1e-4 && vs < 2.5) {
+                        if (vs < 0.4) this.vel.addScaledVector(vt, -1);   // truly stopped
+                        else this.vel.addScaledVector(vt, -Math.min(vs, (CFG.G + 2.5) * h) / vs);
+                    }
                 }
             }
             // hop: a real bunny-hop pop, not a tiny twitch. Rider extends
