@@ -1,6 +1,14 @@
 // Motocross bike: spring suspension on deformable sand, traction, wheelies,
 // flips in the air, crashes. Simplified rigid body with 2 suspension wheels.
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+// ---- lateral rider/bike balance model --------------------------------------
+const RIDER_SHIFT_MAX = 0.6;    // max lateral rider COG shift, m
+const LEAN_H = 0.7;             // effective bike+rider COG height, m
+const GRIP_MU = 1.5;            // tyre lateral friction coefficient on sand
+const BAL_KP = 1.5, BAL_KD = 0.6;
+const LEAN_TURN_MAX = 1.0;      // max lean-demand from cornering, rad
+const BAL_DAMP = 3.2;           // roll-rate damping from tyres / rider
+const LEAN_TIP = 1.2;           // absolute lean beyond which it goes down
 
 function normAngle(a) {
     while (a > Math.PI) a -= Math.PI * 2;
@@ -14,6 +22,8 @@ class Bike {
         this.pos = new THREE.Vector3(0, 3, 300);
         this.vel = new THREE.Vector3();
         this.pitch = 0; this.roll = 0;
+        this.lean = 0; this.leanRate = 0;   // physical roll about the contact line
+        this.riderSide = 0;                 // -1..1 lateral rider weight shift
         this.pitchRate = 0; this.yawRate = 0;
         this.up = new THREE.Vector3(0, 1, 0);
         this.contacts = [false, false];     // front, rear
@@ -354,6 +364,7 @@ class Bike {
             ? heading.clone().addScaledVector(dir, -heading.dot(dir)).normalize()
             : new THREE.Vector3(1, 0, 0).cross(dir).normalize();
         this.pitch = 0; this.roll = 0;
+        this.lean = 0; this.leanRate = 0; this.riderSide = 0;
         this.pitchRate = 0; this.yawRate = 0;
         this.crashed = false; this.crashTimer = 0;
         this.air = false; this.airTime = 0; this.rotAcc = 0;
@@ -605,6 +616,7 @@ class Bike {
             this.pitch += (groundPitch - this.pitch) * 3 * h;
             if (this.crashTimer <= 0) {
                 this.crashed = false; this.roll = 0;
+                this.lean = 0; this.leanRate = 0; this.riderSide = 0;
                 this.pitch = groundPitch; this.pitchRate = 0;
                 // right the bike: stance normal from the surface under it
                 terrain.normalAtXYZ(this.pos.x, this.pos.y, this.pos.z, T.n);
@@ -682,43 +694,36 @@ class Bike {
                 if (Math.abs(this.pitch) > Math.PI * 4) this.pitch = normAngle(this.pitch);
             }
 
-            // steering
-            const speed = this.vel.length();
-            const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
-            const steerAuth = anyContact ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 0.35;
-            const targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
-                (1 + speed * 0.015);
-            this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
-            this.heading.applyAxisAngle(this.up, this.yawRate * h);
-            // keep the heading in the tangent plane of the up axis
-            this.heading.addScaledVector(this.up, -this.heading.dot(this.up)).normalize();
-            // ---- lateral balance -------------------------------------------
-            // Rider + centrifugal balance: lean into the slope and the turn.
-            // The steering response stays arcade-fast; the centrifugal share
-            // is scaled by 0.35 (the rider hangs off / counter-steers), so
-            // normal turns don't feel capped. Only when the combined demand
-            // exceeds CFG.LEAN_MAX for a while does the bike go down sideways.
+            // ground normal force / friction budget for this step
             const gLat = CFG.G * (terrain.R / rNow) * (terrain.R / rNow);
             const slopeSide = this._slopeR || 0;
             const slopeAng = Math.atan(slopeSide);
             const vFwdNow = this.vel.dot(fwdFlat);
-            const leanReq = slopeAng + 0.35 * Math.atan2(vFwdNow * this.yawRate, gLat);
-            const rollTarget = THREE.MathUtils.clamp(
-                input.steer * (0.28 + speed * 0.006) - 0.8 * slopeAng, -0.95, 0.95);
-            this.roll += (rollTarget - this.roll) * Math.min(1, 5 * h);
-            if (anyContact && Math.abs(leanReq) > CFG.LEAN_MAX) {
-                this._leanOver = (this._leanOver || 0) + h;
-                if (this._leanOver > 0.25) {
-                    this._leanOver = 0;
-                    this.crashed = true; this.crashTimer = 1.4;
-                    this.crashDir = leanReq > 0 ? -1 : 1;
-                    this.vel.multiplyScalar(0.25);
-                    this.events.push({ type: 'crash', topple: this.crashDir, side: true,
-                                       lean: leanReq, harsh: false });
-                }
-            } else {
-                this._leanOver = 0;
+            const aMaxLat = GRIP_MU * gLat * weather.gripMul();
+
+            // steering
+            const speed = this.vel.length();
+            const dirF = this.vel.dot(fwdFlat) >= 0 ? 1 : -1;
+            const steerAuth = anyContact ? (this.contacts[1] && !this.contacts[0] ? 0.55 : 1) : 0.35;
+            let targetYawRate = -input.steer * 2.1 * Math.min(1, speed / 7) * steerAuth * dirF /
+                (1 + speed * 0.015);
+            // tyres can only supply mu*N of lateral force: the corner radius
+            // at speed is limited by a_lat = v * yawRate <= mu*g. Excess
+            // steering saturates instead of demanding impossible grip.
+            if (anyContact) {
+                const maxYaw = aMaxLat / Math.max(6, Math.abs(vFwdNow));
+                targetYawRate = THREE.MathUtils.clamp(targetYawRate, -maxYaw, maxYaw);
             }
+            this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, 6 * h);
+            this.heading.applyAxisAngle(this.up, this.yawRate * h);
+            // keep the heading in the tangent plane of the up axis
+            this.heading.addScaledVector(this.up, -this.heading.dot(this.up)).normalize();
+            // lateral force budget (friction / traction circle) for this step
+            const aDemand = vFwdNow * this.yawRate;
+            const latUse = Math.min(1, Math.abs(aDemand) / Math.max(0.01, aMaxLat));
+            // traction circle: whatever the tyres spend cornering is not
+            // available for drive/braking
+            const longGrip = Math.max(0.3, Math.sqrt(Math.max(0, 1 - latUse * latUse)));
 
             // engine + brake
             const grip = weather.gripMul() * (this.sink > 0.5 ? 0.7 : 1);
@@ -727,7 +732,7 @@ class Bike {
             if (this.contacts[1] && input.throttle > 0 && this.vel.dot(fwdFlat) < CFG.TOP_SPEED) {
                 // slopeAuth (radial-relative) keeps the bike from powering up
                 // near-vertical faces without touching normal dune climbs
-                let drive = CFG.ENGINE_ACC * input.throttle * grip * climb * slopeAuth;
+                let drive = CFG.ENGINE_ACC * input.throttle * grip * climb * slopeAuth * longGrip;
                 if (this.pitch > 0.5) drive *= 0.45;    // wheelie: less drive
                 this.vel.addScaledVector(fwdP, drive * h);
             }
@@ -742,7 +747,7 @@ class Bike {
             const canBoost = input.boost > 0 && !this._boostLock && this.contacts[1]
                 && this.boostFuel > 0 && this.vel.dot(fwdFlat) < CFG.BOOST_SPEED;
             if (canBoost) {
-                let bd = CFG.BOOST_ACC * slopeAuth * grip;
+                let bd = CFG.BOOST_ACC * slopeAuth * grip * longGrip;
                 if (this.pitch > 0.5) bd *= 0.5;
                 this.vel.addScaledVector(fwdP, bd * h);
                 this.boostFuel = Math.max(0, this.boostFuel - CFG.BOOST_DRAIN * h);
@@ -756,7 +761,7 @@ class Bike {
             const velH = T.velH.copy(this.vel).addScaledVector(this.up, -this.vel.dot(this.up));
             const vLen = velH.length();
             if (input.brake > 0 && anyContact) {
-                const dec = Math.min(CFG.BRAKE_ACC * input.brake * h, vLen);
+                const dec = Math.min(CFG.BRAKE_ACC * input.brake * longGrip * h, vLen);
                 if (vLen > 0.01) this.vel.addScaledVector(velH.normalize(), -dec);
             }
             // drag: aero + rolling + sinking into soft sand
@@ -767,16 +772,90 @@ class Bike {
             }
             // lateral grip (drift when braking into a turn). Only while a
             // tyre touches the ground: in the air there is nothing to grip,
-            // so the velocity vector must stay ballistic (steering in the air
-            // only rotates the bike, it cannot "bank" the trajectory like a
-            // glider).
+            // so the velocity vector must stay ballistic. The force is capped
+            // by the friction circle (mu * N), so a turn too fast for the
+            // tyre simply slides wide instead of gripping infinitely.
             const side = T.side.copy(this.up).cross(fwd).normalize();
             let latG = anyContact ? CFG.LAT_GRIP * weather.gripMul() : 0;
             if (input.brake > 0.4 && Math.abs(input.steer) > 0.3) latG *= 0.3;
             if (!this.contacts[1]) latG *= 0.55;
             const vSide = this.vel.dot(side);
             this._drift = vSide / Math.max(1, this.vel.length());
-            if (latG > 0) this.vel.addScaledVector(side, -vSide * Math.min(1, latG * h));
+            let aLat = 0;
+            if (latG > 0) {
+                // tyre lateral acceleration in m/s^2, capped by mu*g
+                const want = -vSide * latG;
+                aLat = THREE.MathUtils.clamp(want, -aMaxLat, aMaxLat);
+                const dv = aLat * h;
+                this.vel.addScaledVector(side, dv);
+                // any excess side-slip beyond the grip limit stays in the
+                // velocity (bike slides wide, it does not snap to the heading)
+            }
+
+            // ---- lateral balance: inverted pendulum + rider weight shift ----
+            // equilibrium lean relative to the surface normal:
+            //   leanEq = atan(side slope) + atan(aLat / g)
+            // (side slope tilts the normal downhill; aLat is the centripetal
+            // acceleration the tyres are actually delivering).
+            // The rider shifts his body sideways (riderSide, -1..1 of
+            // RIDER_SHIFT_MAX) to move the COG over the contact patch; if the
+            // required shift saturates and the lean exceeds LEAN_TIP the bike
+            // goes down sideways. Manual Q/E weight shift is added in main.js.
+            // cornering lean demand is capped (excess lateral acceleration
+            // just slides the tyre wide); side slope lean is NOT capped — a
+            // slope steeper than the rider's lean limit tips the bike over.
+            const turnNeed = THREE.MathUtils.clamp(
+                Math.atan2(aLat, gLat), -LEAN_TURN_MAX, LEAN_TURN_MAX);
+            const leanEq = slopeAng + turnNeed;
+            const manualSide = (typeof window !== 'undefined' && window._riderSide) || 0;
+            // Closed-loop rider + chassis roll dynamics. The rider moves his
+            // body sideways to put the COG over the contact line and leans the
+            // bike toward the equilibrium angle:
+            //   leanEq = side-slope angle + cornering lean (from real aLat)
+            // The shift saturates at RIDER_SHIFT_MAX; manual Q/E adds lean.
+            const leanErr = leanEq - this.lean;
+            // static weight shift needed to hold this lean (m -> normalised)
+            const needShift = THREE.MathUtils.clamp(
+                -leanErr * LEAN_H / RIDER_SHIFT_MAX - this.leanRate * 0.10 + manualSide,
+                -1, 1);
+            this.riderSide += (needShift - this.riderSide) * Math.min(1, 12 * h);
+            // rider-body hang also contributes a little direct lean (Q/E)
+            const targetLean = leanEq + manualSide * 0.45;
+            let leanRateAcc;
+            if (anyContact) {
+                // stiffness/damping of the actively balanced bike+rider; a
+                // fully extended rider cannot hold past the lean limit below
+                const K = 16.0, C = 7.0;
+                leanRateAcc = K * (targetLean - this.lean) - C * this.leanRate;
+            } else {
+                // airborne: no tyre torque; roll coasts, rider stays centred
+                this.riderSide += (manualSide - this.riderSide) * Math.min(1, 4 * h);
+                leanRateAcc = -0.4 * this.leanRate;
+            }
+            this.leanRate = THREE.MathUtils.clamp(this.leanRate + leanRateAcc * h, -6, 6);
+            this.lean += this.leanRate * h;
+            this.roll = -this.lean;             // visual convention (roll>0 = -side)
+            if (anyContact && !this.crashed) {
+                // beyond what the rider can hold (equilibrium itself or the
+                // actual lean passes the limit) the bike goes down sideways
+                const over = Math.abs(this.lean) > LEAN_TIP
+                    || Math.abs(targetLean) > LEAN_TIP;
+                if (over) {
+                    this._leanOver = (this._leanOver || 0) + h;
+                    if (this._leanOver > 0.5) {
+                        this._leanOver = 0;
+                        this.crashed = true; this.crashTimer = 1.4;
+                        this.crashDir = this.lean > 0 ? -1 : 1;
+                        this.vel.multiplyScalar(0.25);
+                        this.events.push({ type: 'crash', topple: this.crashDir, side: true,
+                                           lean: this.lean, harsh: false });
+                    }
+                } else {
+                    this._leanOver = 0;
+                }
+            } else {
+                this._leanOver = 0;
+            }
 
             // storm wind pushes the bike along the local surface (weather.windLocal
             // is already the tangent wind under the rider)
@@ -801,7 +880,7 @@ class Bike {
         // value also drives the rider animation in _updateMesh.
         const wsTarget = input.lean;
         this.weightShift += (wsTarget - this.weightShift) * Math.min(1, 7 * h);
-        this.boostVis += ((input.boost ? 1 : 0) - this.boostVis) * Math.min(1, 10 * h);
+        this.boostVis += ((this.boosting ? 1 : 0) - this.boostVis) * Math.min(1, 10 * h);
 
         // suspension force, applied along the contact normals: pushing along
         // the chassis up-axis meant that against a steep wall the suspension
@@ -946,7 +1025,8 @@ class Bike {
                     // bike goes over sideways.
                     const slipAng = Math.atan2(Math.abs(latOff),
                         Math.max(4, Math.abs(this.vel.dot(L2.ax))));
-                    const sideNeed = Math.abs(Math.atan(this._slopeR || 0)) + slipAng;
+                    const sideNeed = Math.abs(Math.atan(this._slopeR || 0))
+                        + slipAng + Math.abs(this.lean) * 0.5;
                     if (sideNeed > CFG.LEAN_MAX) topple = latOff > 0 ? 1 : -1;
                 }
             }
@@ -1131,12 +1211,39 @@ class Bike {
         this.bar.rotation.y = -st * 0.4;
         if (this._boostFlame) {
             const bv = this.boostVis || 0;
-            this._boostFlame.visible = bv > 0.06 && (this.boostFuel > 0.01 || bv > 0.3);
-            if (this._boostFlame.visible) {
-                // low fuel -> shorter, sputtering flame
-                const low = this.boostFuel < 0.25 ? 0.45 + 0.55 * (this.boostFuel / 0.25) : 1;
-                const fl = (0.6 + 0.5 * bv + Math.random() * 0.25 * bv) * low;
-                this._boostFlame.scale.set(0.8 + 0.4 * bv, fl, 0.8 + 0.4 * bv);
+            // the flame belongs to real boost use only: holding Shift in the
+            // air / on an empty tank must not show an exhaust fire
+            if (!this.boosting || this.boostFuel <= 0 || bv < 0.03) {
+                this._boostFlame.visible = false;
+                this._flameOff = 0;
+                this._flameNext = 0.06 + Math.random() * 0.14;   // flame shows at once
+            } else {
+                // furious flame: continuous roar (length/width pulse) plus
+                // short random dropouts, as if the jet keeps snuffing out
+                this._flameT = (this._flameT || 0) + dt;
+                if (this._flameOff > 0) {
+                    this._flameOff -= dt;
+                    this._boostFlame.visible = false;
+                } else {
+                    this._flameNext = (this._flameNext || 0) - dt;
+                    if (this._flameNext <= 0) {
+                        this._flameOff = 0.025 + Math.random() * 0.06;
+                        this._flameNext = 0.08 + Math.random() * 0.20;
+                        this._boostFlame.visible = false;
+                    } else {
+                        const t = this._flameT;
+                        const roar = 0.72 + 0.22 * Math.sin(t * 53) + 0.14 * Math.sin(t * 97 + 1.3)
+                            + 0.08 * Math.sin(t * 151 + 2.1);
+                        const wide = 0.75 + 0.22 * Math.sin(t * 61 + 0.7) + 0.12 * Math.sin(t * 113 + 2.4);
+                        // low fuel -> shorter, sputtering flame
+                        const low = this.boostFuel < 0.25 ? 0.45 + 0.55 * (this.boostFuel / 0.25) : 1;
+                        const fl = (0.55 + 0.8 * bv) * low * Math.max(0.35, roar * (0.85 + Math.random() * 0.3));
+                        const fw = (0.78 + 0.42 * bv) * Math.max(0.55, wide * (0.9 + Math.random() * 0.2));
+                        this._boostFlame.visible = true;
+                        this._boostFlame.scale.set(fw, fl, fw);
+                        this._boostFlame.material.opacity = 0.55 + Math.random() * 0.35;
+                    }
+                }
             }
         }
         // rider actively balances: leans into the turn smoothly
@@ -1152,6 +1259,7 @@ class Bike {
         this._wsVis = (this._wsVis || 0) + (ws - (this._wsVis || 0)) * Math.min(1, 8 * dt);
         const w = this._wsVis;
         this.rider.position.z = -0.20 - 0.26 * w;         // hips: back/forward
+        this.rider.position.x = (this.riderSide || 0) * 0.18; // hang off left/right
         this.rider.position.y = 0.78 - Math.abs(w) * 0.07; // crouch a bit
         this.riderTorso.rotation.x = 0.35 - (this.air ? 0.28 : 0) + this.pitch * 0.2 - w * 0.62;
         this.riderTorso.rotation.y = st * 0.35;

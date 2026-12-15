@@ -29,7 +29,13 @@ window.addEventListener('load', () => {
         setInterval(syncCursor, 60);
         window.addEventListener('keydown', (e) => {
             if (e.code === 'Escape' || e.code === 'Tab') setTimeout(syncCursor, 0);
+            if (e.code === 'KeyQ') window._riderSide = 1;     // hang off left
+            if (e.code === 'KeyE') window._riderSide = -1;    // hang off right
         });
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'KeyQ' || e.code === 'KeyE') window._riderSide = 0;
+        });
+        window.addEventListener('blur', () => { window._riderSide = 0; });
         start.addEventListener('click', begin);
         window.addEventListener('keydown', begin);
         if (tokens.includes('auto') || tokens.includes('drive') || tokens.includes('cine') || tokens.includes('nn')) begin();
