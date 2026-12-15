@@ -156,6 +156,7 @@ class Bike {
         };
         this.wheelF = makeWheel(CFG.WHEEL_R, 0.15, false);
         this.wheelF.position.set(0, -CFG.SUS_REST, CFG.WHEELBASE / 2);
+        this.wheelF.rotation.order = 'YXZ';   // steer (Y) first, then spin (X)
         g.add(this.wheelF);
         this.wheelR = makeWheel(CFG.WHEEL_R * 1.06, 0.24, true);
         this.wheelR.position.set(0, -CFG.SUS_REST, -CFG.WHEELBASE / 2);
@@ -1155,7 +1156,15 @@ class Bike {
         const dlF = THREE.MathUtils.clamp((this.lens[0] - CFG.SUS_REST) * 0.34, -0.16, 0.24);
         const fy = -CFG.SUS_REST + FD.y * dlF;
         const fz = halfWB + FD.z * dlF;
-        this.wheelF.position.set(0, fy, fz);
+        // visual steering: rotate the whole front assembly (wheel, fork
+        // sliders, fender) around the steering-head axis by the handlebar angle
+        const st = this._steerVis || 0;
+        const steerAng = -st * 0.5;
+        const cs = Math.cos(steerAng), sn = Math.sin(steerAng);
+        const PZ = FD.top.z;
+        const rotZ = (z) => PZ + (z - PZ) * cs;
+        const rotX = (x, z) => x * cs + (z - PZ) * sn;
+        this.wheelF.position.set(rotX(0, fz), fy, rotZ(fz));
         // rear axle on the swingarm arc (rigid arm, fixed length)
         const P = this._rearPivot, arm = this._rearArm;
         // visual compression scaled down and clamped: the raw 0.6 m stroke
@@ -1170,8 +1179,10 @@ class Bike {
         this.wheelR.position.set(0, ry, rz);
         if (this._frontFender) {
             for (const f of this._frontFender) {
+                const bz2 = f.userData.bz + this._forkAxis.z * dlF;
+                f.position.x = rotX(0, bz2);
                 f.position.y = f.userData.by + this._forkAxis.y * dlF;
-                f.position.z = f.userData.bz + this._forkAxis.z * dlF;
+                f.position.z = rotZ(bz2);
             }
         }
         if (this._swingArms) {
@@ -1195,19 +1206,21 @@ class Bike {
         }
         if (this._forkSliders) {
             // sliders start on the axis (under the upper tube) and end on the
-            // axle, which is itself on the axis -> perfectly collinear
+            // axle -> collinear, and both ends follow the steering angle
             const sy = FD.top.y + FD.y * FD.len * 0.62;
             const sz = FD.top.z + FD.z * FD.len * 0.62;
             for (let k = 0; k < 2; k++) {
                 const sx = this._forkTops[k];
-                this._aim(this._forkSliders[k], sx, sy, sz, sx, fy, fz);
+                const tx = rotX(sx, sz), tz = rotZ(sz);
+                const bx = rotX(sx, fz), bz = rotZ(fz);
+                this._aim(this._forkSliders[k], tx, sy, tz, bx, fy, bz);
             }
         }
         const spd = this.vel.length();
         this.wheelRot += spd / CFG.WHEEL_R * dt * (this.contacts[1] ? 1 : 0.6);
+        this.wheelF.rotation.y = steerAng;
         this.wheelF.rotation.x = this.wheelRot;
         this.wheelR.rotation.x = this.wheelRot;
-        const st = this._steerVis || 0;
         this.bar.rotation.y = -st * 0.4;
         if (this._boostFlame) {
             const bv = this.boostVis || 0;
