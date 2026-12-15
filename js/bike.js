@@ -916,7 +916,14 @@ class Bike {
             }
             L2.ax.copy(L2.f).sub(L2.r);
             const span = L2.ax.length();
-            const cog = this._airCog;
+            // COG at the instant of touchdown in the CURRENT frame. Using the
+            // previous frame's _airCog (computed with the older, more tilted
+            // air `up`) shifted it laterally by up*COG_H on a side slope and
+            // made every small landing on a slope topple, even though the
+            // same slope is perfectly rideable with the wheels down.
+            const cog = this._cg.copy(this.pos)
+                .addScaledVector(this.up, this.COG_H)
+                .addScaledVector(fwdP, this.COG_F);
             let topple = 0;              // != 0 -> which way it goes down
             if (span > 0.5) {
                 L2.ax.multiplyScalar(1 / span);
@@ -926,11 +933,23 @@ class Bike {
                     + (this._airPitchRate || 0) * 0.25;
                 const along = cog.dot(L2.ax) - L2.r.dot(L2.ax);
                 const sPos = along / span + Math.sin(over) * this.COG_H / span;
-                L2.lat.copy(cog).sub(L2.mid);
-                const latOff = L2.lat.dot(this._lastRight);
+                // Lateral balance is measured across the axle in the frame of
+                // the current surface normal, NOT along the old horizontal
+                // right vector. On a side slope the bike stands along the
+                // slope normal; using the horizontal axis put the COG uphill
+                // by up*COG_H on every side slope and a tiny hop made the
+                // landing topple even though the same slope is rideable.
+                L2.lat.crossVectors(this.up, L2.ax).normalize();
+                // Lateral tip-over is judged by the sideways VELOCITY at
+                // touchdown, not by the raw lateral offset of the COG: on a
+                // side slope the radial height of the chassis projects onto
+                // the horizontal axis as a fake 0.3-0.5 m offset, so every
+                // tiny hop on a rideable slope toppled. Landing while sliding
+                // sideways still goes down, just like before.
+                const latOff = this.vel.dot(L2.lat);
                 this._landS = sPos; this._landL = latOff; this._landOver = over;
                 if (sPos < 0.03 || sPos > 0.97) topple = sPos < 0.5 ? -1 : 1;
-                else if (Math.abs(latOff) > 0.30) topple = latOff > 0 ? 1 : -1;
+                else if (Math.abs(latOff) > 7.0) topple = latOff > 0 ? 1 : -1;
             }
             const mismatch = Math.abs(normAngle(this.pitch - groundPitch));
             const harsh = this.airTime > 0.5 && mismatch > 1.15 && this.vel.length() > 9;

@@ -97,5 +97,60 @@ for (let i = 0; i < 60 * 15; i++) {
 }
 ok('NN rider keeps the bike moving', dist > 250, 'dist ' + dist.toFixed(0) + ' m in 15 s');
 ok('NN rider does not crash-loop', crashes <= 3, 'crashes ' + crashes);
+
+// slope riding: moderate side/downhill slopes should be rideable, and the
+// NN rider should be at least as good as plain full throttle there
+{
+    let sd = 424242;
+    const rr = () => (sd = (sd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const R = planet.R;
+    const gradAt = (d) => {
+        const t1 = new THREE.Vector3(1, 0, 0).cross(d);
+        if (t1.lengthSq() < 1e-4) t1.set(0, 0, 1).cross(d);
+        t1.normalize();
+        const t2 = new THREE.Vector3().crossVectors(d, t1).normalize();
+        const g0 = planet.radiusAt(d);
+        const g1 = planet.radiusAt(d.clone().addScaledVector(t1, 10 / R).normalize());
+        const g2 = planet.radiusAt(d.clone().addScaledVector(t2, 10 / R).normalize());
+        const sx = (g1 - g0) / 10, sy = (g2 - g0) / 10;
+        return { t1, t2, sx, sy, mag: Math.hypot(sx, sy) };
+    };
+    const spots = [];
+    for (let i = 0; i < 900 && spots.length < 4; i++) {
+        const d = new THREE.Vector3(rr() * 2 - 1, rr() * 2 - 1, rr() * 2 - 1);
+        if (d.lengthSq() < 0.01) continue;
+        d.normalize();
+        const g = gradAt(d);
+        if (g.mag > 0.35 && g.mag < 0.6) spots.push({ d, g });
+    }
+    const run = (d, head, mode) => {
+        bike.place(d, head);
+        let dist = 0, crashes = 0, evN = bike.events.length;
+        const prev = bike.pos.clone();
+        for (let i = 0; i < 60 * 8; i++) {
+            const inp = mode === 'nn' ? brain.control(bike, planet, dt)
+                : { throttle: 1, brake: 0, steer: 0, lean: 0, hop: false, boost: 0 };
+            bike.update(dt, inp, weather, null);
+            dist += bike.pos.distanceTo(prev); prev.copy(bike.pos);
+            for (let e = evN; e < bike.events.length; e++) if (bike.events[e].type === 'crash') crashes++;
+            evN = bike.events.length;
+        }
+        return { dist, crashes };
+    };
+    let nc = 0, pc = 0, nd = 0, pd = 0;
+    for (const { d, g } of spots) {
+        const gvec = new THREE.Vector3().addScaledVector(g.t1, g.sx)
+            .addScaledVector(g.t2, g.sy).normalize();
+        const heads = [new THREE.Vector3().crossVectors(d, gvec).normalize(), gvec.clone().negate()];
+        for (const h of heads) {
+            const a = run(d, h, 'nn'), b = run(d, h, 'plain');
+            nc += a.crashes; nd += a.dist; pc += b.crashes; pd += b.dist;
+        }
+    }
+    ok('NN rider handles moderate slopes', nc <= pc + 2,
+       'crashes NN ' + nc + ' vs plain ' + pc);
+    ok('NN rider keeps speed on slopes', nd > pd * 0.75,
+       'dist NN ' + nd.toFixed(0) + ' vs plain ' + pd.toFixed(0) + ' m');
+}
 console.log('== RESULT: ' + pass + ' pass, ' + fail + ' fail ==');
 process.exit(fail ? 1 : 0);
