@@ -329,14 +329,18 @@ class Bike {
         };
         this.riderLegL = mkLeg(-1); this.riderLegR = mkLeg(1);
 
-        // headlight (night)
-        this.light = new THREE.SpotLight(0xffeecc, 0, 60, 0.5, 0.5, 1.2);
-        this.light.position.set(0, 0.75, 0.9);
+        // headlight (night): a strong, wide beam aimed at the track ahead
+        this.light = new THREE.SpotLight(0xfff1d6, 0, 150, 0.62, 0.6, 1.0);
+        this.light.position.set(0, 0.82, 0.78);
         g.add(this.light);
         this.lightTarget = new THREE.Object3D();
-        this.lightTarget.position.set(0, 0, 25);
+        this.lightTarget.position.set(0, -1.25, 27);
         g.add(this.lightTarget);
         this.light.target = this.lightTarget;
+        // soft warm pool on the sand directly under the bike (night only)
+        this.bellyLight = new THREE.PointLight(0xffd8a0, 0, 24, 1.1);
+        this.bellyLight.position.set(0, -0.95, 0);
+        g.add(this.bellyLight);
         scene.add(g);
         this.wheelRot = 0;
         const hd = new THREE.Vector3(1, 0, 0).cross(this.terrain.spawnDir).normalize();
@@ -398,7 +402,11 @@ class Bike {
         this.prevLens[0] = this.prevLens[1] = CFG.SUS_REST;
     }
 
-    setHeadlight(on) { this.light.intensity = on ? 2.2 : 0; }
+    setHeadlight(night) {
+        const k = typeof night === 'number' ? THREE.MathUtils.clamp(night, 0, 1) : (night ? 1 : 0);
+        this.light.intensity = 6.5 * k;
+        if (this.bellyLight) this.bellyLight.intensity = 4.5 * k;
+    }
 
     // Forward = heading re-projected onto the plane of the current up axis.
     // `heading` drifts off the tangent plane whenever `up` follows a slope, and
@@ -835,9 +843,13 @@ class Bike {
                     * (this.riderSide * RIDER_SHIFT_MAX / LEAN_H) * Math.cos(this.lean);
                 leanRateAcc = K * (targetLean - this.lean) - C * this.leanRate + shiftTorque;
             } else {
-                // airborne: no tyre torque; roll coasts, rider stays centred
-                this.riderSide += (manualSide - this.riderSide) * Math.min(1, 4 * h);
-                leanRateAcc = -0.4 * this.leanRate;
+                // airborne: no tyre torque, but the rider counterweights and
+                // the bike's gyroscopic roll stability level the lean back to
+                // zero instead of letting it keep falling sideways for the
+                // whole jump. Manual Q/E can still tilt it slightly in flight.
+                this.riderSide += (manualSide - this.riderSide) * Math.min(1, 6 * h);
+                const airTarget = manualSide * 0.25;
+                leanRateAcc = 10.0 * (airTarget - this.lean) - 6.0 * this.leanRate;
             }
             this.leanRate = THREE.MathUtils.clamp(this.leanRate + leanRateAcc * h, -6, 6);
             this.lean += this.leanRate * h;

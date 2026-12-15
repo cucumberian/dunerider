@@ -368,6 +368,21 @@ class Game {
         const look = new THREE.Vector3();
         const hd = b.fwdFlat(new THREE.Vector3());
         const up = b.up;
+        // chase camera follows the rider, not just the chassis centre: it
+        // rolls with the bike's lean and shifts with the rider's body
+        // (Q/E lateral hang-off and back/forward weight shift). This is what
+        // makes the horizon/rotation match the leaned bike.
+        const sideC = this._camSide || (this._camSide = new THREE.Vector3());
+        sideC.crossVectors(up, hd).normalize();
+        const camFox = this._camFox || (this._camFox = new THREE.Vector3());
+        camFox.copy(sideC).multiplyScalar((b.riderSide || 0) * 0.18)
+            .addScaledVector(hd, -(b._wsVis || 0) * 0.26);
+        const camUp = this._camUp || (this._camUp = new THREE.Vector3());
+        const leanVis = (b.lean || 0) * 0.6;
+        camUp.copy(up).multiplyScalar(Math.cos(leanVis))
+            .addScaledVector(sideC, Math.sin(leanVis)).normalize();
+        const riderPos = this._camRider || (this._camRider = new THREE.Vector3());
+        riderPos.copy(b.pos).add(camFox);
 
         if (this.cameraMode === 3) {
             // Free fly camera in a LOCAL frame: yaw is measured around the
@@ -405,28 +420,28 @@ class Game {
             this.camPos.lerp(want, 1 - Math.exp(-dt * 10));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
         } else if (this.cameraMode === 2) {
-            // cinematic: slow orbit around the bike (axis = local up)
+            // cinematic: slow orbit around the rider (axis = local up)
             this.cineAng += dt * 0.14;
             const t1 = new THREE.Vector3(1, 0, 0).cross(up).normalize();
             const t2 = new THREE.Vector3().crossVectors(up, t1);
-            want.copy(b.pos)
+            want.copy(riderPos)
                 .addScaledVector(t1, Math.sin(this.cineAng) * 13)
                 .addScaledVector(t2, Math.cos(this.cineAng) * 13)
                 .addScaledVector(up, 4.5 + Math.sin(this.cineAng * 0.7) * 1.5);
             const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.5;
             if (want.length() < minR) want.setLength(minR);
-            look.copy(b.pos).addScaledVector(up, 1.2);
+            look.copy(riderPos).addScaledVector(up, 1.2);
             this.camPos.lerp(want, 1 - Math.exp(-dt * 2.2));
             this.camLook.lerp(look, 1 - Math.exp(-dt * 2.2));
         } else {
             // mode 0: close chase · mode 1: same rig, further out and higher
             const dist = (this.cameraMode === 1 ? this.camDist + 5.5 : this.camDist) + spd * 0.015;
             const height = (this.cameraMode === 1 ? this.camHeight + 2.0 : this.camHeight) + b.airTime * 0.5;
-            want.copy(b.pos).addScaledVector(hd, -dist).addScaledVector(up, height);
+            want.copy(riderPos).addScaledVector(hd, -dist).addScaledVector(up, height);
             const minR = this.terrain.radiusAtXYZ(want.x, want.y, want.z) + 1.2;
             if (want.length() < minR) want.setLength(minR);
             this.camPos.lerp(want, 1 - Math.exp(-dt * 5));
-            look.copy(b.pos).addScaledVector(hd, 4).addScaledVector(up, 0.5);
+            look.copy(riderPos).addScaledVector(hd, 4).addScaledVector(up, 0.5);
             this.camLook.lerp(look, 1 - Math.exp(-dt * 7));
         }
         // ---- free look ---------------------------------------------------
@@ -497,9 +512,11 @@ class Game {
         if (sh > 0.001) {
             this.camera.position.addScaledVector(up, (Math.random() - 0.5) * sh);
         }
-        // camera oriented by the radial from the planet's center of mass
-        // (must be set BEFORE lookAt)
-        this.camera.up.copy(this.camera.position).normalize();
+        // Camera up: chase/cinematic rigs follow the bike's lean (rider
+        // hang-off included); only the free-fly camera stays radial-upright.
+        // Must be set BEFORE lookAt.
+        if (this.cameraMode === 3) this.camera.up.copy(this.camera.position).normalize();
+        else this.camera.up.copy(camUp);
         this.camera.lookAt(cl);
     }
 
@@ -1381,7 +1398,7 @@ class Game {
             if (this.spice) this.spice.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             if (this.wormSand) this.wormSand.update(dt, this.weather.windLocal, this.camera, this.weather.stormFactor);
             this.sky.updateVisuals(this.camera);
-            this.bike.setHeadlight(this.sky.nightFactor > 0.5);
+            this.bike.setHeadlight(this.sky.nightFactor);
             this._updateCamera(dt);
             this._processEvents();
             this.odometer += this.bike.vel.length() * dt;
