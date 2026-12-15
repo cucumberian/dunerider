@@ -36,8 +36,31 @@ console.log('== orbit audit ==');
 
 // 1) Dune's orbit clears the giant's body
 const giantR = sky.giant.geometry.parameters.radius;
-ok('Dune orbit outside the giant', D - giantR > CLEAR,
+ok('Dune orbit radius outside the giant', D - giantR > CLEAR,
    'gap=' + (D - giantR).toFixed(1) + 'm');
+
+// 1b) Dune's BODY (radius 2600) must clear the giant, the giant's moons and
+//     every belt rock — not just the orbit line
+const duneR = sky.DUNE_R;
+let bodyGiantGap = D - giantR - duneR;
+let bodyMoonGap = 1e9, bodyBeltGap = 1e9;
+for (const m of sky.moons)
+    bodyMoonGap = Math.min(bodyMoonGap, D - (m.orb + m.mesh.geometry.parameters.radius) - duneR);
+{
+    let bm = 0; const vv = new THREE.Vector3();
+    for (const br of sky.beltRings) {
+        const pp = br.pts.geometry.attributes.position;
+        for (let i = 0; i < pp.count; i++) {
+            vv.fromBufferAttribute(pp, i);
+            const cyl = Math.hypot(vv.x, vv.z);
+            if (cyl > bm) bm = cyl;
+        }
+    }
+    bodyBeltGap = D - bm - duneR;
+}
+ok('Dune body clears the giant', bodyGiantGap > CLEAR, 'gap=' + bodyGiantGap.toFixed(1) + 'm');
+ok('Dune body clears the giant moons', bodyMoonGap > CLEAR, 'gap=' + bodyMoonGap.toFixed(1) + 'm');
+ok('Dune body clears the asteroid belt', bodyBeltGap > CLEAR, 'gap=' + bodyBeltGap.toFixed(1) + 'm');
 
 // 2) every moon (orbit + body radius) stays clear of Dune's orbit
 let moonWorst = 1e9, moonOut = 0;
@@ -122,6 +145,30 @@ for (const p of sunPlanets) {
     if (p.giant) kepErr = Math.max(kepErr, Math.abs(2 * Math.PI / p.sp - sky.T_GIANT) / sky.T_GIANT);
 }
 ok('Kepler around the sun (one mu)', kepErr < 1e-9, 'relErr=' + kepErr.toExponential(2));
+
+// planets must clear Dune's BODY too, not just its centre path
+let pBodyOk = true, pBodyMin = 1e9;
+for (const p of sunPlanets) {
+    if (p.giant) continue;
+    const g = p.a < sky.GS_ORBIT
+        ? (sky.GS_ORBIT - sky.DUNE_ORBIT - sky.DUNE_R) - p.a
+        : p.a - (sky.GS_ORBIT + sky.DUNE_ORBIT + sky.DUNE_R);
+    if (g < pBodyMin) pBodyMin = g;
+    if (g < CLEAR) pBodyOk = false;
+}
+ok('planets clear of Dune body', pBodyOk, 'min gap=' + pBodyMin.toFixed(0) + 'm');
+
+// sky visuals use true size/distance ratios (uniform SKY_SCALE), so what the
+// player sees covering the sun matches the eclipse geometry
+const k = sky.SKY_SCALE;
+let ratioOk = Math.abs(sky.sunObj.geometry.parameters.radius - sky.SUN_RADIUS * k) < 1e-6 &&
+              Math.abs(sky.giantGroup.scale.x - k) < 1e-6;
+for (const p of sky.planets) if (p.mesh) ratioOk = ratioOk &&
+    Math.abs(p.mesh.geometry.parameters.radius - p.r * k) < 1e-6;
+for (const m of sky.duneMoons) ratioOk = ratioOk &&
+    Math.abs(m.mesh.geometry.parameters.radius - m.r * k) < 1e-6;
+ok('sky visuals use true radii x uniform scale', ratioOk,
+   'scale=' + k + ', sunR=' + sky.sunObj.geometry.parameters.radius.toFixed(2));
 
 // 6) Sun is a visible sphere object + glow; planets have meshes
 ok('Sun is a visible object',

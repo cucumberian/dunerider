@@ -360,7 +360,8 @@ class Sky {
         // giant) and every satellite / belt radius gets its real orbital speed
         // from it instead of an arbitrary per-body constant.
         this.GS_ORBIT = 20000;     // giant -> sun
-        this.DUNE_ORBIT = 5900;    // Dune -> giant (low orbit, giant fills the sky)
+        this.DUNE_ORBIT = 10000;   // Dune -> giant: clears giant R=3400 + Dune R=2600,
+                                   // the giant's moons and the belt, while the giant still fills the sky
         this.T_DUNE = 1150;        // Dune's orbital period around the giant, s
         this.T_GIANT = 9000;       // giant's year around the sun, s
         this.MU_GIANT = 4 * Math.PI * Math.PI * Math.pow(this.DUNE_ORBIT, 3) / (this.T_DUNE * this.T_DUNE);
@@ -369,10 +370,9 @@ class Sky {
         // sets the periods of every other planet around the sun
         this.MU_SUN = 4 * Math.PI * Math.PI * Math.pow(this.GS_ORBIT, 3) / (this.T_GIANT * this.T_GIANT);
         this.DUNE_R = 2600;         // Dune's body radius (matches Planet.R)
-        this.SKY_DIST = 15000;      // display distance for the far planets (camera far = 20000)
-        this.SUN_DIST = 16000;      // display distance of the sun object
-        this.MOON_SKY_DIST = 12000; // display distance of Dune's own moons
-        this.SUN_RADIUS = 220;      // physical sun radius (≈0.6° from Dune) for eclipses
+        this.SKY_SCALE = 0.28;      // uniform scale of the whole sky (distances AND radii):
+                                    // angular sizes and eclipse geometry stay true
+        this.SUN_RADIUS = 220;      // physical sun radius (≈0.6° from Dune)
         this.eclipse = 1;           // fraction of the sun visible at the rider (1 = clear)
 
         this.sun = new THREE.DirectionalLight(0xffe8c0, 1.0);
@@ -407,10 +407,13 @@ class Sky {
         this.stars.renderOrder = -90;
         scene.add(this.stars);
 
-        this.sunDir = new THREE.Vector3(0, 1, 0);
+        this.sunDir = new THREE.Vector3(0, 1, 0);    // apparent sun from the rider (parallax)
+        this.sunDirC = new THREE.Vector3(0, 1, 0);   // direction to the sun from Dune's centre
+        this.giantSunDir = new THREE.Vector3(0, 1, 0); // direction to the sun from the giant
         this._uSunDir = { value: new THREE.Vector3(0, 1, 0) };
         this._buildGiant();
         this._buildSkyBodies();
+        this.giantGroup.scale.setScalar(this.SKY_SCALE);
         this._sunI = 1;
         // color keyframes over the day
         this.stops = [
@@ -673,7 +676,7 @@ class Sky {
     _buildSkyBodies() {
         const scene = this.scene;
         // The Sun as a visible object: bright sphere + additive radial glow
-        this.sunObj = new THREE.Mesh(new THREE.SphereGeometry(170, 16, 12),
+        this.sunObj = new THREE.Mesh(new THREE.SphereGeometry(this.SUN_RADIUS * this.SKY_SCALE, 16, 12),
             new THREE.MeshBasicMaterial({ color: 0xfff0b0, fog: false }));
         this.sunObj.frustumCulled = false;
         scene.add(this.sunObj);
@@ -691,7 +694,8 @@ class Sky {
             map: new THREE.CanvasTexture(gc), blending: THREE.AdditiveBlending,
             transparent: true, depthWrite: false, fog: false,
         }));
-        this.sunGlow.scale.set(1500, 1500, 1);
+        const glowS = this.SUN_RADIUS * 7 * this.SKY_SCALE;
+        this.sunGlow.scale.set(glowS, glowS, 1);
         this.sunGlow.frustumCulled = false;
         this.sunGlow.renderOrder = -80;
         scene.add(this.sunGlow);
@@ -701,11 +705,11 @@ class Sky {
         // (4, small gas giant), Вен (5, the huge gas giant rendered by
         // _buildGiant at GS_ORBIT), Ревона (6, icy edge).
         const pdefs = [
-            { name: 'Себан',    a: 6500,  r: 150, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
-            { name: 'Менарис',  a: 9500,  r: 210, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
-            { name: 'Экстарис', a: 12500, r: 115, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
+            { name: 'Себан',    a: 4200,  r: 150, colA: 0x7a1c0c, colB: 0xffb43c, emis: 0.55, bands: 1.6, phase: 0.9, spin: 0.14, tilt: 0.20 },
+            { name: 'Менарис',  a: 5600,  r: 210, colA: 0xa87838, colB: 0xe8d8a8, emis: 0.08, bands: 1.1, phase: 2.6, spin: 0.10, tilt: 0.35 },
+            { name: 'Экстарис', a: 7000,  r: 115, colA: 0x2f6a72, colB: 0x9fd8c8, emis: 0.02, bands: 4.6, phase: 4.1, spin: 0.30, tilt: 0.45 },
             { name: 'Вен',      a: this.GS_ORBIT, r: 0, giant: true },
-            { name: 'Ревона',   a: 30000, r: 95,  colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
+            { name: 'Ревона',   a: 35000, r: 95,  colA: 0x2f6f96, colB: 0xeaf7ff, emis: 0.04, bands: 1.4, phase: 5.4, spin: 0.08, tilt: 0.25 },
         ];
         this.planets = [];
         for (const d of pdefs) {
@@ -728,7 +732,7 @@ class Sky {
                     fragmentShader: PLANET_FRAG,
                     fog: false,
                 });
-                const mesh = new THREE.Mesh(new THREE.SphereGeometry(d.r, 14, 10), mat);
+                const mesh = new THREE.Mesh(new THREE.SphereGeometry(d.r * this.SKY_SCALE, 14, 10), mat);
                 mesh.frustumCulled = false;
                 mesh.rotation.z = d.tilt || 0;
                 scene.add(mesh);
@@ -835,7 +839,7 @@ class Sky {
                 fragmentShader: MOON_FRAG,
                 fog: false,
             });
-            const mesh = new THREE.Mesh(new THREE.SphereGeometry(d.r, 14, 10), mat);
+            const mesh = new THREE.Mesh(new THREE.SphereGeometry(d.r * this.SKY_SCALE, 14, 10), mat);
             mesh.frustumCulled = false;
             scene.add(mesh);
             return {
@@ -848,6 +852,9 @@ class Sky {
         this._pdir = new THREE.Vector3();
         this._mdir = new THREE.Vector3();
         this._mup = new THREE.Vector3();
+        this._gVec = new THREE.Vector3();
+        this._pVec = new THREE.Vector3();
+        this._sVec = new THREE.Vector3();
 
         // ---- shadow casters for eclipses on Dune -------------------------
         // every moon/planet/giant is a sphere at its real position in the
@@ -865,8 +872,11 @@ class Sky {
         this._duneE1 = 0; this._duneE2 = 0;
         this._dunePos = new THREE.Vector3();
         this._sh = { n: new THREE.Vector3() };
-        this._shadowAll = [];          // main bodies + belt rocks that can shade Dune
+        this._shadowMain = [];         // giant/planets/giant moons that can shade Dune
+        this._shadowGiant = [];        // giant only (per-pixel map test, huge shadow)
+        this._shadowSmall = [];        // planets/giant moons (rasterised shadow discs)
         this._beltActive = [];         // rocks currently near the sun-Dune line
+        this._shadowAll = [];          // main + active belt rocks (single-point test)
     }
 
     // Refresh every occluder's heliocentric position (in the inertial frame
@@ -904,11 +914,16 @@ class Sky {
         // Dune at all (perpendicular distance to the sun->Dune line). This
         // drops almost everything outside an eclipse and keeps the per-pixel
         // shadow test cheap even with 242 belt rocks.
-        const all = this._shadowAll, active = this._beltActive;
+        const all = this._shadowAll, active = this._beltActive, main = this._shadowMain;
+        const giantL = this._shadowGiant, smallL = this._shadowSmall;
         all.length = 0;
         active.length = 0;
+        main.length = 0;
+        giantL.length = 0;
+        smallL.length = 0;
         const N = this.ringN;
         const pd = Math.sqrt(P.x * P.x + P.y * P.y + P.z * P.z) || 1;
+        this._duneDist = pd;
         const uxP = -P.x / pd, uyP = -P.y / pd, uzP = -P.z / pd;   // Dune -> sun unit
         const asunC = Math.asin(Math.min(1, this.SUN_RADIUS / pd));
         const canHit = (cx, cy, cz, r) => {
@@ -920,7 +935,10 @@ class Sky {
             return perp2 <= lim * lim;
         };
         for (const b of this._shadowBodies) {
-            if (canHit(b.c.x, b.c.y, b.c.z, b.r)) all.push(b);
+            if (canHit(b.c.x, b.c.y, b.c.z, b.r)) {
+                main.push(b); all.push(b);
+                if (b === this._bodyGiant) giantL.push(b); else smallL.push(b);
+            }
         }
         // asteroid belt: each rock is an occluder sphere on its ring, rotating
         // with the ring mesh around the giant's axis (local Y of moonPlane)
@@ -945,46 +963,47 @@ class Sky {
     // Fraction (0..1) of the sun disc visible from the surface point whose
     // outward normal is `dir` in the Dune-fixed world frame. Every occluder
     // is a sphere; the sun is a disc of angular radius asin(SUN_RADIUS/dist).
-    shadowAtDir(dir) {
+    shadowAtDir(dir, list) {
         const n = this._sh.n;
         n.copy(dir).applyAxisAngle(this.spinAxis, -(this.daySpin || 0)); // world -> inertial
         const R = this.DUNE_R, P = this._dunePos;
         const Xx = P.x + R * n.x, Xy = P.y + R * n.y, Xz = P.z + R * n.z;
         const dS = Math.sqrt(Xx * Xx + Xy * Xy + Xz * Xz);
         if (dS <= this.SUN_RADIUS) return 0;
-        const ux = -Xx / dS, uy = -Xy / dS, uz = -Xz / dS;   // unit direction to the sun
-        const asun = Math.asin(Math.min(1, this.SUN_RADIUS / dS));
+        const inv = 1 / dS;
+        const ux = -Xx * inv, uy = -Xy * inv, uz = -Xz * inv;   // unit direction to the sun
+        const sunA = this.SUN_RADIUS * inv;                     // ~angular radius of the sun
         let fac = 1;
-        const bodies = this._shadowAll;
+        const bodies = list || this._shadowAll;
         for (let i = 0; i < bodies.length; i++) {
             const B = bodies[i];
             const vx = B.c.x - Xx, vy = B.c.y - Xy, vz = B.c.z - Xz;
-            const dv = Math.sqrt(vx * vx + vy * vy + vz * vz);
-            if (dv < B.r) return 0;
-            const cosD = (vx * ux + vy * uy + vz * uz) / dv;
-            if (cosD <= 0) continue;                          // occluder behind the surface
-            const ao = Math.asin(Math.min(1, B.r / dv));
-            if (cosD < Math.cos(Math.min(Math.PI, asun + ao))) continue; // no overlap
-            const delta = Math.acos(Math.min(1, cosD));
+            const along = vx * ux + vy * uy + vz * uz;
+            if (along <= 0) continue;                           // behind the surface point
+            const p2 = vx * vx + vy * vy + vz * vz - along * along;  // sq dist to sun ray
+            const rho = along * sunA;                           // sun disc radius at the occluder
+            const rB = B.r;
+            const hi = rB + rho;
+            if (p2 >= hi * hi) continue;                        // no overlap with the sun disc
+            const p = Math.sqrt(p2 > 0 ? p2 : 0);
             let f;
-            if (ao >= asun) {
+            if (rB >= rho) {
                 // occluder can cover the whole sun: 0 in umbra, 1 outside
-                const t = (delta - (ao - asun)) / (2 * asun);
-                f = t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+                const lo = rB - rho;
+                if (p <= lo) return 0;
+                const t = (p - lo) / (2 * rho);
+                f = t >= 1 ? 1 : t * t * (3 - 2 * t);
             } else {
                 // smaller occluder: partial dip of the sun disc
-                const q = ao / asun;
-                let cover;
-                if (delta <= asun - ao) cover = 1;
-                else if (delta >= asun + ao) cover = 0;
+                const q = rB / rho;
+                if (p <= rho - rB) f = 1 - q * q;
                 else {
-                    const t = (delta - (asun - ao)) / (2 * ao);
-                    cover = 1 - t * t * (3 - 2 * t);
+                    const t = (p - (rho - rB)) / (2 * rB);
+                    const cov = t >= 1 ? 0 : 1 - t * t * (3 - 2 * t);
+                    f = 1 - cov * q * q;
                 }
-                f = 1 - cover * q * q;
             }
             if (f < fac) fac = f;
-            if (fac <= 0) return 0;
         }
         return fac;
     }
@@ -1039,7 +1058,6 @@ class Sky {
         if (this.beltMat && this.beltMat.userData.shader) {
             this.beltMat.userData.shader.uniforms.uTime.value = this._beltTime;
         }
-        this.giantLight.intensity = this.nightFactor * 0.45;
 
         // ---------------- one sun for the whole system --------------------
         // Everything is a direction as seen from Dune, inside the ecliptic
@@ -1075,11 +1093,23 @@ class Sky {
         }
         const spin = noonAng + ((this.time - 12) / 24) * Math.PI * 2;
         this.daySpin = spin;
-        this.sunDir.copy(this._helio).applyAxisAngle(this.spinAxis, spin).normalize();
+        // global direction to the sun from Dune's centre, and the apparent
+        // direction from the rider's surface point (parallax by DUNE_R): the
+        // Sun, lighting and eclipse all use this same observer point
+        this.sunDirC.copy(this._helio).applyAxisAngle(this.spinAxis, spin).normalize();
+        const pdC = this._duneDist || 20000;
+        this.sunDir.copy(this.sunDirC).multiplyScalar(pdC)
+            .addScaledVector(up, -this.DUNE_R).normalize();
+        // direction to the sun from the giant's own heliocentric position
+        this.giantSunDir.set(
+            -(this.ringE1.x * cy + this.ringE2.x * sy),
+            -(this.ringE1.y * cy + this.ringE2.y * sy),
+            -(this.ringE1.z * cy + this.ringE2.z * sy)
+        ).normalize().applyAxisAngle(this.spinAxis, spin);
         // stars turn with the sun: both are fixed in inertial space, Dune spins
         this.stars.quaternion.setFromAxisAngle(this.spinAxis, spin);
-        // world-space sun direction for every body shader (planets, Dune's moons)
-        this._uSunDir.value.copy(this.sunDir);
+        // world-space sun direction for body shaders (planets, Dune's moons)
+        this._uSunDir.value.copy(this.sunDirC);
 
         // sun altitude over the LOCAL horizon (the radial), never world Y:
         // on a sphere the world Y says nothing about where you are standing
@@ -1089,16 +1119,67 @@ class Sky {
         this.nightFactor = 1 - day;
         this.sunAlt = elev;
         // solar eclipse at the rider: the giant, a planet or a moon covers the
-        // sun disc -> direct sunlight drops, the rest (ambient) stays
+        // sun disc -> direct sunlight drops
         this.eclipse = this.shadowAtDir(up);
+
+        // ---- light budget: direct sun + reflected light from the giant/moons --
+        // 1) the giant: its visible lit fraction from Dune comes from the true
+        //    orbital positions (0 = night side toward Dune, 1 = fully lit)
+        const fillNeed = day * (1 - this.eclipse);
+        const giantLit = 0.5 * (1 - Math.cos(this.orbitPhase - this.yearPhase));
+        const secG = this._secDir || (this._secDir = new THREE.Vector3());
+        secG.copy(this.ringE1).multiplyScalar(-co).addScaledVector(this.ringE2, -so)
+            .normalize().applyAxisAngle(this.spinAxis, spin);
+        // 2) moons of the giant and of Dune: pick the brightest lit one as the
+        //    fill direction (lit fraction x solid-angle weight r^2/d^2)
+        const secB = this._secBest || (this._secBest = new THREE.Vector3());
+        secB.set(0, 0, 0);
+        const tmpM = this._mVec || (this._mVec = new THREE.Vector3());
+        let bestW = 0, bestLit = 0;
+        const considerMoon = (dx, dy, dz, rad) => {
+            const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (len < 1e-3) return;
+            const ux = dx / len, uy = dy / len, uz = dz / len;
+            const lit = THREE.MathUtils.clamp(
+                0.5 * (1 - (ux * this.sunDirC.x + uy * this.sunDirC.y + uz * this.sunDirC.z)), 0, 1);
+            if (lit <= 0.001) return;
+            const w = lit * (rad * rad) / (len * len);
+            if (w > bestW) { bestW = w; bestLit = lit; secB.set(ux, uy, uz); }
+        };
+        for (const m of this.moons) {
+            const ca = Math.cos(m.ang), sa = Math.sin(m.ang);
+            tmpM.copy(this.ringE1).multiplyScalar(m.orb * ca)
+                .addScaledVector(this.ringE2, -m.orb * sa)
+                .applyAxisAngle(this.spinAxis, spin);
+            const rad = m.mesh.geometry.parameters ? m.mesh.geometry.parameters.radius : 50;
+            considerMoon(secG.x * this.DUNE_ORBIT + tmpM.x,
+                         secG.y * this.DUNE_ORBIT + tmpM.y,
+                         secG.z * this.DUNE_ORBIT + tmpM.z, rad);
+        }
+        for (const m of this.duneMoons) {
+            const ca = Math.cos(m.ang), sa = Math.sin(m.ang);
+            tmpM.copy(this.duneMoonBasis.b1).multiplyScalar(ca)
+                .addScaledVector(this.duneMoonBasis.b2, sa)
+                .applyAxisAngle(this.spinAxis, spin).multiplyScalar(m.orb);
+            considerMoon(tmpM.x, tmpM.y, tmpM.z, m.r);
+        }
+        // reflected light only reaches the rider from bodies above his horizon
+        const giantAbove = secG.dot(up) > 0.02;
+        const moonAbove = bestW > 0 && secB.dot(up) > 0.02;
+        const moonFill = Math.min(1, bestW / 4e-4) * (moonAbove ? 1 : 0);
+        this._moonFill = moonFill;
+        // reflected lights: strongest contribution when direct sun is eclipsed
+        this.giantLight.intensity = Math.max(
+            this.nightFactor * 0.45 * (0.35 + 0.65 * giantLit),
+            fillNeed * 0.85 * giantLit * (giantAbove ? 1 : 0));
+        if (moonAbove) this.moon.position.copy(secB).multiplyScalar(300);
+        else this.moon.position.copy(this.sunDirC).multiplyScalar(-300);
+        this.moon.intensity = this.nightFactor * 0.25 + fillNeed * 0.55 * moonFill * (0.4 + 0.6 * bestLit);
 
         this.sun.position.copy(this.sunDir).multiplyScalar(300);
         this.sun.color.copy(this._c.sun);
         this.sun.intensity = pal.sunI * day * (0.08 + 0.92 * this.eclipse);
 
-        this.moon.position.copy(this.sunDir).multiplyScalar(-300);
-        this.moon.position.y = Math.abs(this.moon.position.y);
-        this.moon.intensity = this.nightFactor * 0.25;
         this.hemi.intensity = pal.amb * (0.55 + 0.45 * day);
 
         // the sky bodies are lit by the same sun, but they have to stay
@@ -1111,15 +1192,17 @@ class Sky {
         // weather animation runs a little slower than real time too, so the
         // zonal jets and storm spirals drift instead of racing
         gu.uTime.value = this._giantTime * 0.6;
-        gu.uSunDir.value.copy(this.sunDir);   // world-space light on the daily-rotated giant
+        gu.uSunDir.value.copy(this.giantSunDir);   // real light from the giant's heliocentric position
         gu.uSunCol.value.setRGB(1.0, 0.90, 0.74).multiplyScalar(0.62 + 0.38 * day);
         gu.uAmb.value.setRGB(0.10, 0.11, 0.15).multiplyScalar(0.55 + 0.45 * day);
         gu.uEmissive.value.copy(this._c.sun).multiplyScalar(selfLit);
 
         // weather blends fog toward storm orange and cuts visibility
         const storm = weather.stormFactor;
-        // a solar eclipse darkens the sky/fog at the rider as well
-        const eclDim = 1 - 0.55 * day * (1 - this.eclipse);
+        // a solar eclipse darkens the sky/fog at the rider, but light reflected
+        // from the lit giant / moons keeps it from going pitch black
+        const fillSky = Math.min(1, giantLit * 0.75 + moonFill * 0.35);
+        const eclDim = 1 - 0.45 * day * (1 - this.eclipse) * (1 - 0.6 * fillSky);
         const fogCol = this._c.fog.clone().lerp(new THREE.Color(0x5a2c14), storm * 0.75)
             .multiplyScalar(eclDim);
         const skyCol = this._c.sky.clone().lerp(new THREE.Color(0x140a06), storm * 0.8)
@@ -1135,66 +1218,65 @@ class Sky {
     }
 
     updateVisuals(camera) {
-        const ang = this.orbitPhase;
+        const cam = camera.position;
         const spin = this.daySpin || 0;
-        // Dune sits at giant + DUNE_ORBIT*(cos ang, sin ang), so the inertial
-        // direction from Dune to the giant is the NEGATIVE of that offset.
-        // Rotate it by the same daily angle as the sun/stars: in the Dune-fixed
-        // frame the giant rises and sets with the rest of the inertial sky.
-        this.giantDir.copy(this.ringE1).multiplyScalar(-Math.cos(ang))
-            .addScaledVector(this.ringE2, -Math.sin(ang)).normalize()
-            .applyAxisAngle(this.spinAxis, spin);
-        this.giantGroup.position.copy(camera.position).addScaledVector(this.giantDir, this.DUNE_ORBIT);
-        // the giant's moons/belt (and the giant's own world orientation) turn
-        // with the whole sky around Dune's axis
-        this.giantGroup.quaternion.setFromAxisAngle(this.spinAxis, spin);
+        const ax = this.spinAxis, k = this.SKY_SCALE;
+        const ang = this.orbitPhase;
+        const co = Math.cos(ang), so = Math.sin(ang);
+        // true Dune -> giant vector in the daily-rotated world (|.| = DUNE_ORBIT)
+        this._gVec.copy(this.ringE1).multiplyScalar(-this.DUNE_ORBIT * co)
+            .addScaledVector(this.ringE2, -this.DUNE_ORBIT * so)
+            .applyAxisAngle(ax, spin);
+        // apparent direction from the camera (the same surface observer the
+        // eclipse shadow uses); the whole sky is rendered at uniform scale k,
+        // so angular sizes and occlusion match the shadow geometry exactly
+        this.giantDir.copy(this._gVec).sub(cam).normalize();
+        this._pVec.copy(this._gVec).sub(cam).multiplyScalar(k);
+        this.giantGroup.position.copy(cam).add(this._pVec);
+        this.giantGroup.quaternion.setFromAxisAngle(ax, spin);
         this.giantLight.position.copy(this.giantDir).multiplyScalar(100);
         for (const m of this.moons) {
             m.mesh.position.set(Math.cos(m.ang) * m.orb, 0, Math.sin(m.ang) * m.orb);
         }
 
-        this.stars.position.copy(camera.position);
-        // the Sun is a real sky object (sphere + additive glow)
-        this.sunObj.position.copy(camera.position).addScaledVector(this.sunDir, this.SUN_DIST);
+        this.stars.position.copy(cam);
+        // the Sun: true scaled distance from the camera (parallax included)
+        const pdC = this._duneDist || 20000;
+        this._sVec.copy(this.sunDirC).multiplyScalar(pdC).sub(cam).multiplyScalar(k);
+        this.sunObj.position.copy(cam).add(this._sVec);
         this.sunGlow.position.copy(this.sunObj.position);
         const alt = this.sunAlt === undefined ? this.sunDir.y : this.sunAlt;
         const sunUp = alt > -0.09;
         this.sunObj.visible = sunUp;
         this.sunGlow.visible = sunUp;
 
-        // other planets around the sun: direction from Dune = planet's
-        // heliocentric position minus Dune's (giant position + Dune offset),
-        // then rotated by the same daily sky angle as the sun/stars
+        // other planets: true heliocentric vector relative to Dune, camera
+        // parallax, daily sky rotation, uniform scale
         const cy = Math.cos(this.yearPhase), sy = Math.sin(this.yearPhase);
-        const co = Math.cos(this.orbitPhase), so = Math.sin(this.orbitPhase);
         const dE1 = this.GS_ORBIT * cy + this.DUNE_ORBIT * co;
         const dE2 = this.GS_ORBIT * sy + this.DUNE_ORBIT * so;
         for (const pl of this.planets) {
             if (!pl.mesh) continue;
             const px = pl.a * Math.cos(pl.ang) - dE1;
             const py = pl.a * Math.sin(pl.ang) - dE2;
-            this._pdir.copy(this.ringE1).multiplyScalar(px)
-                .addScaledVector(this.ringE2, py).normalize()
-                .applyAxisAngle(this.spinAxis, spin);
-            pl.mesh.position.copy(camera.position).addScaledVector(this._pdir, this.SKY_DIST);
+            this._pVec.copy(this.ringE1).multiplyScalar(px).addScaledVector(this.ringE2, py)
+                .applyAxisAngle(ax, spin).sub(cam).multiplyScalar(k);
+            pl.mesh.position.copy(cam).add(this._pVec);
         }
 
-        // Dune's two moons: orbit Dune in its equatorial plane, turn with the
-        // daily sky; hide them while they are below the local horizon / behind
-        // the planet
-        const upc = this._mup.copy(camera.position);
+        // Dune's two moons: true orbit around Dune, scaled the same way; hide
+        // them below the local horizon / behind the planet
+        const upc = this._mup.copy(cam);
         if (upc.lengthSq() < 1) upc.set(0, 1, 0); else upc.normalize();
         for (const m of this.duneMoons) {
             const ca = Math.cos(m.ang), sa = Math.sin(m.ang);
             this._mdir.copy(this.duneMoonBasis.b1).multiplyScalar(ca)
                 .addScaledVector(this.duneMoonBasis.b2, sa)
-                .applyAxisAngle(this.spinAxis, spin);
-            this._mdir.multiplyScalar(m.orb).sub(camera.position);
+                .applyAxisAngle(ax, spin).multiplyScalar(m.orb).sub(cam);
             const above = this._mdir.dot(upc) > 0.0;
             m.mesh.visible = above;
             if (above) {
-                this._mdir.normalize();
-                m.mesh.position.copy(camera.position).addScaledVector(this._mdir, this.MOON_SKY_DIST);
+                m.mesh.position.copy(cam).addScaledVector(this._mdir, k);
                 m.mesh.rotation.y = m.spin;
             }
         }

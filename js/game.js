@@ -489,32 +489,11 @@ class Game {
         const d = this._md;
         const LATMAX = 85 * Math.PI / 180;
         const myMax = Math.log(Math.tan(Math.PI / 4 + LATMAX / 2));
-        const sunDir = sky.sunDir;
-        // eclipse shadow grid at HALF resolution: cheap (and fits the PS1
-        // look); only sampled where a body can actually shade Dune
-        const hasShadow = !!(sky.shadowAtDir && sky._shadowAll && sky._shadowAll.length);
-        const S2 = S >> 1;
-        const eclGrid = this._miniEcl || (this._miniEcl = new Float32Array(S2 * S2));
-        if (hasShadow) {
-            for (let gy = 0; gy < S2; gy++) {
-                const py2 = gy * 2 + 0.5;
-                const v2 = (py2 / (S - 1)) * 2 - 1, my2 = -v2 * myMax;
-                const lat2 = 2 * Math.atan(Math.exp(my2)) - Math.PI / 2;
-                const cl2 = Math.cos(lat2), sl2 = Math.sin(lat2);
-                for (let gx = 0; gx < S2; gx++) {
-                    const px2 = gx * 2 + 0.5;
-                    const lon2 = ((px2 / (S - 1)) * 2 - 1) * Math.PI;
-                    const cs2 = Math.cos(lon2), sn2 = Math.sin(lon2);
-                    d.set(spin.x * sl2 + (e1.x * cs2 + e2.x * sn2) * cl2,
-                          spin.y * sl2 + (e1.y * cs2 + e2.y * sn2) * cl2,
-                          spin.z * sl2 + (e1.z * cs2 + e2.z * sn2) * cl2).normalize();
-                    let eclv = 1;
-                    if (THREE.MathUtils.smoothstep(d.dot(sunDir), -0.10, 0.14) > 0.01)
-                        eclv = sky.shadowAtDir(d);
-                    eclGrid[gy * S2 + gx] = eclv;
-                }
-            }
-        }
+        // global direction to the sun (map day/night); the per-pixel eclipse
+        // test below uses the MAIN occluders (giant/planets/giant moons),
+        // while the tiny belt-rock shadows are rasterised separately
+        const sunDir = sky.sunDirC || sky.sunDir;
+        const hasGiantShadow = !!(sky.shadowAtDir && sky._shadowGiant && sky._shadowGiant.length);
         for (let py = 0; py < S; py++) {
             const v = (py / (S - 1)) * 2 - 1;
             const my = -v * myMax;
@@ -557,10 +536,67 @@ class Game {
                 // eclipses: the giant / planets / moons can cover the sun for
                 // this spot on Dune — a dark shadow patch on the day side
                 let ecl = 1;
-                if (hasShadow && dayF > 0.01) ecl = eclGrid[(py >> 1) * S2 + (px >> 1)];
+                if (hasGiantShadow && dayF > 0.01) ecl = sky.shadowAtDir(d, sky._shadowGiant);
                 shade *= 0.24 + 0.76 * dayF * (0.10 + 0.90 * ecl);
                 data[o] = r * shade; data[o + 1] = gg * shade; data[o + 2] = bb2 * shade;
                 data[o + 3] = 255;
+            }
+        }
+        // ---- shadow discs of planets / moons / belt rocks on the map -------
+        // Each small occluder shadows a disc whose size comes from the true
+        // size/distance ratio: project the sun->body ray onto Dune's sphere,
+        // add the penumbra (distance to Dune x sun angular radius) and stamp
+        // the disc directly into the map pixels (cheap and never misses a
+        // small shadow on the sampling grid).
+        {
+            const bodies = [];
+            if (sky._shadowSmall) for (const b of sky._shadowSmall) bodies.push(b);
+            if (sky._beltActive) for (const b of sky._beltActive) bodies.push(b);
+            if (bodies.length && sky._dunePos) {
+                const P = sky._dunePos, Rd = sky.DUNE_R;
+                const p2 = P.x * P.x + P.y * P.y + P.z * P.z;
+                const r2 = Rd * Rd;
+                const sunR = sky.SUN_RADIUS;
+                const bv = this._bsV || (this._bsV = new THREE.Vector3());
+                const radPx = (S - 1) / (2 * Math.PI);
+                for (const B of bodies) {
+                    const c = B.c;
+                    const cl = Math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
+                    if (cl < 1e-3) continue;
+                    const ix = c.x / cl, iy = c.y / cl, iz = c.z / cl;
+                    const b = ix * P.x + iy * P.y + iz * P.z;
+                    const disc = b * b - (p2 - r2);
+                    if (disc < 0) continue;
+                    const t = b - Math.sqrt(disc);
+                    if (t <= cl) continue;           // body is not between sun and Dune
+                    const Xx = ix * t, Xy = iy * t, Xz = iz * t;
+                    bv.set((Xx - P.x) / Rd, (Xy - P.y) / Rd, (Xz - P.z) / Rd)
+                        .applyAxisAngle(spin, sky.daySpin || 0);
+                    if (bv.dot(sunDir) <= 0.02) continue;
+                    const la = Math.asin(THREE.MathUtils.clamp(bv.dot(spin), -1, 1));
+                    if (Math.abs(la) >= LATMAX) continue;
+                    const lo = Math.atan2(bv.dot(e2), bv.dot(e1));
+                    const px0 = Math.round((lo / Math.PI + 1) * 0.5 * (S - 1));
+                    const lmy = Math.log(Math.tan(Math.PI / 4 + la / 2)) / myMax;
+                    const py0 = Math.round((0.5 - lmy * 0.5) * (S - 1));
+                    const pen = (t - cl) * (sunR / cl);
+                    const rad = (B.r + pen) / Rd;
+                    let rp = Math.ceil(rad * radPx / Math.max(0.25, Math.cos(la)));
+                    if (rp < 1) rp = 1; else if (rp > 18) rp = 18;
+                    for (let dy = -rp; dy <= rp; dy++) {
+                        const qy = py0 + dy;
+                        if (qy < 0 || qy >= S) continue;
+                        for (let dx = -rp; dx <= rp; dx++) {
+                            const d2 = dx * dx + dy * dy;
+                            if (d2 > rp * rp + 0.5) continue;
+                            let qx = px0 + dx;
+                            if (qx < 0) qx += S; else if (qx >= S) qx -= S;
+                            const oo = (qy * S + qx) * 4;
+                            const f = 0.34 + 0.34 * Math.min(1, Math.sqrt(d2) / rp);
+                            data[oo] *= f; data[oo + 1] *= f; data[oo + 2] *= f;
+                        }
+                    }
+                }
             }
         }
         // ---- sun shadows of the relief ------------------------------------
@@ -572,13 +608,13 @@ class Game {
         const msS = this._msS || (this._msS = new THREE.Vector3());
         const Rpl = t.R;
         const steps = [140, 340, 760];
-        for (let py = 0; py < S; py++) {
+        for (let py = 0; py < S; py += 4) {
             const v = (py / (S - 1)) * 2 - 1;
             const my = -v * myMax;
             const lat = 2 * Math.atan(Math.exp(my)) - Math.PI / 2;
             const cl = Math.cos(lat), sl = Math.sin(lat);
-            for (let px = 0; px < S; px++) {
-                const idx = py * S + px, o = idx * 4;
+            for (let px = 0; px < S; px += 4) {
+                const idx = py * S + px;
                 const lon = ((px / (S - 1)) * 2 - 1) * Math.PI;
                 const cs = Math.cos(lon), sn = Math.sin(lon);
                 msD.set(spin.x * sl + (e1.x * cs + e2.x * sn) * cl,
@@ -611,7 +647,12 @@ class Game {
                     if (Rpl + hs > rayR) { blocked = true; break; }
                 }
                 if (blocked) {
-                    data[o] *= 0.42; data[o + 1] *= 0.42; data[o + 2] *= 0.42;
+                    for (let qy = py; qy < Math.min(S, py + 4); qy++) {
+                        for (let qx = px; qx < Math.min(S, px + 4); qx++) {
+                            const oo = (qy * S + qx) * 4;
+                            data[oo] *= 0.42; data[oo + 1] *= 0.42; data[oo + 2] *= 0.42;
+                        }
+                    }
                 }
             }
         }
