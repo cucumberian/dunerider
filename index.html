@@ -62,6 +62,11 @@
     #start p { margin: 4px; font-size: 16px; }
     #start .keys { margin-top: 18px; font-size: 14px; line-height: 1.7; opacity: 0.9; }
     #start .go { margin-top: 24px; font-size: 20px; color: #ffd070; animation: blink 1.2s infinite; }
+    .pitch { margin: 14px 0 2px; font-size: 15px; color: #ffd070; letter-spacing: 0.5px; }
+    ul.pitchlist { list-style: none; margin: 4px 0 0; padding: 0; display: inline-block;
+                   text-align: left; font-size: 14px; line-height: 1.55; color: #e8c890; }
+    ul.pitchlist li::before { content: '— '; color: #ffb850; }
+    #start ul.pitchlist { font-size: 13px; line-height: 1.45; }
     @keyframes blink { 50% { opacity: 0.25; } }
 </style>
 </head>
@@ -105,18 +110,30 @@
   </div>
 </div>
 
-<div id="loading"><h2>ГЕНЕРАЦИЯ ПУСТЫНИ...</h2><p>дюны · скалы · каньон · кратер</p><p id="genprog">0%</p></div>
+<div id="loading"><h2>ГЕНЕРАЦИЯ ПУСТЫНИ...</h2>
+    <p class="pitch">Приходите к нам, у нас есть:</p>
+    <ul class="pitchlist">
+        <li>свой Шай-Хулуд</li>
+        <li>целая планетарная система</li>
+        <li>горячий песок и тонизирующий спайс</li>
+        <li>пещеры, выточенные червём</li>
+    </ul>
+    <p>дюны · скалы · каньон · кратер</p><p id="genprog">0%</p></div>
 <div id="start">
     <h1>DUNE FREESTYLE</h1>
+    <p class="pitch">Приходите к нам, у нас есть:</p>
+    <ul class="pitchlist">
+        <li>свой Шай-Хулуд</li>
+        <li>целая планетарная система</li>
+        <li>горячий песок и тонизирующий спайс</li>
+        <li>пещеры, выточенные червём</li>
+    </ul>
     <p>мотофристайл на песках Арракиса</p>
     <div class="keys">
         W / ↑ — газ &nbsp;·&nbsp; S / ↓ — тормоз &nbsp;·&nbsp; A D — руль<br>
-        F — прыжок · SHIFT — буст · CAPS LOCK — вес назад (вилли/бэкфлип) · ПРОБЕЛ — фронтфлип<br>
-        F — прыжок &nbsp;·&nbsp; R — вернуться к старту &nbsp;·&nbsp; C — камера, колесо — зум<br>
-        V (или ПКМ) + мышь — осмотреться &nbsp;·&nbsp; B — обзор вокруг себя/байка<br>
-        X — направить камеру мышью (повторно — вернуть) &nbsp;·&nbsp; TAB — планетарий<br>
-        В горах на севере — каньон, в центре — пояс больших дюн,<br>
-        на западе — кратер, у старта — whoops и трамплины
+        F — прыжок &nbsp;·&nbsp; SHIFT — буст<br>
+        CAPS LOCK — вес назад (вилли / бэкфлип) &nbsp;·&nbsp; ПРОБЕЛ — вес вперёд (фронтфлип)<br>
+        R — вернуться к старту
     </div>
     <div class="go">— НАЖМИ, ЧТОБЫ ЕХАТЬ —</div>
 </div>
