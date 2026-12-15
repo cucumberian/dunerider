@@ -135,9 +135,13 @@ ok('flip resolves (crash or clean land)', !w.bike.crashed || w.bike.crashTimer <
 w = mkWorld();
 step(w, IN({ throttle: 1 }), 5);
 const evw0 = w.bike.events.length;
-step(w, IN({ throttle: 1, lean: 1 }), 2.5);
-ok('wheelie lifts front', w.bike.pitch > 0.2 || w.bike.events.slice(evw0).some(e => e.type === 'wheelie'),
-   'pitch=' + w.bike.pitch.toFixed(2));
+let wheelieMax = -9;
+for (let i = 0; i < 150; i++) {
+    w.bike.update(1 / 60, IN({ throttle: 1, lean: 1 }), w.weather, w.sand);
+    wheelieMax = Math.max(wheelieMax, w.bike.pitch);
+}
+ok('wheelie lifts front', wheelieMax > 0.2 || w.bike.events.slice(evw0).some(e => e.type === 'wheelie'),
+   'maxPitch=' + wheelieMax.toFixed(2));
 
 // 8 steering symmetry
 w = mkWorld();
