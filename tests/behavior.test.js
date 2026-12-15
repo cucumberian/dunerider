@@ -259,8 +259,47 @@ console.log('== bike behaviour audit ==');
     ok('airborne steering does not bend the velocity vector (no glider)',
        dirDot > 0.995 && turn > 0.2,
        'dirDot=' + dirDot.toFixed(4) + ' headingTurn=' + (turn * 180 / Math.PI).toFixed(0) + ' deg');
-    ok('flight keeps roll inertia instead of auto-leveling vertically',
-       Math.abs(b.lean) > 0.35, 'lean=' + b.lean.toFixed(2) + ' (was 0.8)');
+}
+
+// 9b. flight roll aims at the predicted landing point's surface normal/slope
+{
+    let seed = 555;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    let spot = null;
+    for (let i = 0; i < 2500; i++) {
+        const d = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1);
+        if (d.lengthSq() < 0.01) continue;
+        d.normalize();
+        const t1 = new THREE.Vector3(1, 0, 0).cross(d);
+        if (t1.lengthSq() < 1e-4) t1.set(0, 0, 1).cross(d);
+        t1.normalize();
+        const g0 = planet.radiusAt(d), g1 = planet.radiusAt(d.clone().addScaledVector(t1, 8 / R).normalize());
+        const sl = (g1 - g0) / 8;
+        if (Math.abs(sl) > 0.45 && Math.abs(sl) < 0.8) spot = { d, t1, sl };
+    }
+    ok('found a side slope for landing-normal test', !!spot, spot ? 'slope=' + spot.sl.toFixed(2) : '');
+    if (spot) {
+        const head = new THREE.Vector3().crossVectors(spot.d, spot.t1).normalize();
+        const b = new Bike(scene, planet);
+        b.place(spot.d, head);
+        for (let i = 0; i < 20; i++) b.update(dt, IN({}), weather, null);
+        const up = b.pos.clone().normalize();
+        b.pos.addScaledVector(up, 4);
+        b.vel.set(0, 0, 0);
+        b.groundTime = 0; b.air = true; b.airTime = 0.4; b._noCrash = 99;
+        // expected side slope at the landing point with the code's convention
+        const land = b.pos.clone().normalize();
+        const hdL = b.heading.clone().addScaledVector(land, -b.heading.dot(land)).normalize();
+        const sideL = new THREE.Vector3().crossVectors(land, hdL).normalize();
+        const eps = 0.8 / R, cE = Math.cos(eps), sE = Math.sin(eps);
+        const hR = planet.radiusAt(land.clone().multiplyScalar(cE).addScaledVector(sideL, sE).normalize());
+        const hL = planet.radiusAt(land.clone().multiplyScalar(cE).addScaledVector(sideL, -sE).normalize());
+        const expected = Math.atan((hR - hL) / 1.6);
+        for (let i = 0; i < 50; i++) b.update(dt, IN({}), weather, null);
+        ok('flight roll follows the landing-slope normal',
+           Math.abs(b.lean - expected) < 0.2 && Math.sign(b.lean) === Math.sign(expected),
+           'lean=' + b.lean.toFixed(2) + ' expected=' + expected.toFixed(2));
+    }
 }
 
 // 10. hill/downhill riding with steering is not a crash-fest

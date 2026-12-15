@@ -1093,21 +1093,27 @@ class Bike {
                     land.multiplyScalar(Math.cos(arc))
                         .addScaledVector(vH, Math.sin(arc) / vhLen).normalize();
                 }
-                terrain.normalAt(land, this._airN);
-                const nL = this._airN;
+                // Heading transported to the landing point (tangent to the
+                // sphere there), then the side slope is sampled with the SAME
+                // convention as _slopeR on the ground: heights ±0.8 m across
+                // the heading. (Going through normalAt's radial-projection
+                // underestimates the slope.)
                 const hdL = this._airHd.copy(this.heading)
                     .addScaledVector(land, -this.heading.dot(land));
-                hdL.addScaledVector(nL, -hdL.dot(nL));
-                if (hdL.lengthSq() < 1e-6) hdL.copy(this._rs1.set(1, 0, 0).cross(nL));
+                if (hdL.lengthSq() < 1e-6) hdL.copy(this._rs1.set(1, 0, 0).cross(land));
                 hdL.normalize();
-                const sideL = this._airSide.crossVectors(nL, hdL).normalize();
-                const ndDot = Math.max(0.2, radA.dot(nL));
-                const gradX = radA.x - nL.x * ndDot, gradY = radA.y - nL.y * ndDot,
-                      gradZ = radA.z - nL.z * ndDot;
-                const slopeLand = Math.atan((gradX * sideL.x + gradY * sideL.y
-                    + gradZ * sideL.z) / ndDot);
+                const sideL = this._airSide.crossVectors(land, hdL).normalize();
+                const epsS = 0.8 / terrain.R;
+                const cE = Math.cos(epsS), sE = Math.sin(epsS);
+                const dR = this._rs1.copy(land).multiplyScalar(cE)
+                    .addScaledVector(sideL, sE).normalize();
+                const hR = terrain.radiusAt(dR);
+                const dL = this._rs1.copy(land).multiplyScalar(cE)
+                    .addScaledVector(sideL, -sE).normalize();
+                const hLt = terrain.radiusAt(dL);
+                const slopeLand = Math.atan((hR - hLt) / 1.6);
                 const airTarget = slopeLand + manualSide * 0.35;
-                leanRateAcc = 4.5 * (airTarget - this.lean) - 2.5 * this.leanRate;
+                leanRateAcc = 14.0 * (airTarget - this.lean) - 6.5 * this.leanRate;
             }
             this.leanRate = THREE.MathUtils.clamp(this.leanRate + leanRateAcc * h, -6, 6);
             this.lean += this.leanRate * h;
@@ -1565,7 +1571,7 @@ class Bike {
         this.group.quaternion.setFromRotationMatrix(m);
         this.group.rotateX(-this.pitch);
         this.group.position.copy(this.pos);
-        this.group.rotateZ(this.roll * (this.crashed ? 1.0 : 0.6));
+        this.group.rotateZ(this.roll);   // full physical lean (matches surface normal / rider COG)
         // suspension visuals: wheels travel, and the swingarm / chain / fork
         // sliders follow them instead of staying where they were modelled
         const halfWB = CFG.WHEELBASE / 2;
